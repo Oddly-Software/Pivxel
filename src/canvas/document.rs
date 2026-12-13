@@ -434,6 +434,36 @@ impl CanvasDocument {
                 }
                 Ok(format!("Layer '{}' {}", trimmed_name, if locked { "locked" } else { "unlocked" }))
             }
+            "duplicate" | "dup" => {
+                let idx = self.frames[0]
+                    .layers
+                    .iter()
+                    .position(|l| l.name == trimmed_name)
+                    .ok_or_else(|| format!("Layer '{}' not found", trimmed_name))?;
+                self.active_layer = idx;
+                let new_name = self.duplicate_layer()?;
+                Ok(format!("Duplicated '{}' as '{}'", trimmed_name, new_name))
+            }
+            "move_up" | "up" => {
+                let idx = self.frames[0]
+                    .layers
+                    .iter()
+                    .position(|l| l.name == trimmed_name)
+                    .ok_or_else(|| format!("Layer '{}' not found", trimmed_name))?;
+                self.active_layer = idx;
+                self.move_layer(1)?;
+                Ok(format!("Moved layer '{}' up", trimmed_name))
+            }
+            "move_down" | "down" => {
+                let idx = self.frames[0]
+                    .layers
+                    .iter()
+                    .position(|l| l.name == trimmed_name)
+                    .ok_or_else(|| format!("Layer '{}' not found", trimmed_name))?;
+                self.active_layer = idx;
+                self.move_layer(-1)?;
+                Ok(format!("Moved layer '{}' down", trimmed_name))
+            }
             _ => Err(format!("Unsupported layer action: '{}'", action.trim())),
         }
     }

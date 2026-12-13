@@ -21,6 +21,7 @@ pub mod transform_modal;
 pub mod replace_color_modal;
 pub mod sheet_import_modal;
 pub mod pixel_snap_modal;
+pub mod stack_preview;
 
 use std::time::Instant;
 
@@ -174,6 +175,8 @@ pub enum ExportMode {
     Cursor,
     /// Tileset PNG + Tiled .tmj map.
     Tilemap,
+    /// 2.5D Sprite Stack turntable (PNG sheet or spinning GIF).
+    Stack,
 }
 
 #[derive(Clone, Debug)]
@@ -185,6 +188,16 @@ pub struct ExportModalState {
     pub path_input: String,
     /// Cursor click point in sprite pixels, as "x,y".
     pub hotspot_input: String,
+    /// Turntable angle count for Stack export (e.g. 8, 16, 24, 32).
+    pub stack_angles: u32,
+    /// Vertical thickness per layer in Stack export (1..=4).
+    pub stack_step: u32,
+    /// Depth shading on lower slices in Stack export.
+    pub stack_shade: bool,
+    /// RotSprite crisp rotation in Stack export.
+    pub stack_rotsprite: bool,
+    /// True = export spinning GIF; false = export PNG turntable sprite sheet.
+    pub stack_as_gif: bool,
     pub status: Option<Result<String, String>>,
 }
 
@@ -197,6 +210,11 @@ impl Default for ExportModalState {
             columns_input: String::new(),
             path_input: "sprite.png".to_string(),
             hotspot_input: "0,0".to_string(),
+            stack_angles: 16,
+            stack_step: 1,
+            stack_shade: true,
+            stack_rotsprite: true,
+            stack_as_gif: true,
             status: None,
         }
     }

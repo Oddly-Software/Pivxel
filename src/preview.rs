@@ -28,6 +28,15 @@ pub enum OnionMode {
 const ONION_PREV: (u8, u8, u8) = (255, 70, 100);
 const ONION_NEXT: (u8, u8, u8) = (60, 150, 255);
 
+/// Render each frame as a 2.5D sprite stack (layers = Z slices) at these angles.
+#[derive(Clone, Debug)]
+pub struct StackPreview {
+    pub angles: Vec<f32>,
+    pub step: u32,
+    pub depth_shade: bool,
+    pub rotsprite: bool,
+}
+
 #[derive(Clone, Debug)]
 pub struct PreviewOptions {
     /// Frames to show, in order.
@@ -47,6 +56,8 @@ pub struct PreviewOptions {
     pub onion: OnionMode,
     /// Repeat each frame around itself (tiled mode) to check seams.
     pub tiled: TiledMode,
+    /// Render as 2.5D sprite stack(s) instead of flat 2D composite.
+    pub stack: Option<StackPreview>,
 }
 
 pub struct Preview {
@@ -232,7 +243,38 @@ pub fn render_preview(state: &StudioState, o: &PreviewOptions) -> Result<Preview
     let aligned_ref = reference.map(|r| r.aligned(doc.width, doc.height));
 
     let mut panels = Vec::new();
-    for &f in &o.frames {
+    if let Some(sp) = &o.stack {
+        if sp.angles.is_empty() {
+            return Err("No stack angles specified".into());
+        }
+        for &f in &o.frames {
+            for &deg in &sp.angles {
+                let stack = crate::canvas::stack::render_stack(
+                    doc,
+                    f,
+                    crate::canvas::StackOptions {
+                        angle_deg: deg,
+                        step: sp.step,
+                        depth_shade: sp.depth_shade,
+                        rotsprite: sp.rotsprite,
+                    },
+                )?;
+                let title = if o.frames.len() > 1 || doc.frames.len() > 1 {
+                    format!("F{} STACK {}d", f, deg.round() as i32 % 360)
+                } else {
+                    format!("STACK {}d", deg.round() as i32 % 360)
+                };
+                panels.push(PanelSrc {
+                    title,
+                    w: stack.width,
+                    h: stack.height,
+                    pixels: stack.pixels,
+                    period: (stack.width, stack.height),
+                });
+            }
+        }
+    } else {
+        for &f in &o.frames {
         let mut pixels = match o.layer {
             Some(li) => {
                 let frame = doc.frames.get(f).ok_or_else(|| format!("Frame index {} out of range", f))?;
@@ -282,6 +324,7 @@ pub fn render_preview(state: &StudioState, o: &PreviewOptions) -> Result<Preview
             continue;
         }
         panels.push(PanelSrc { title, w: doc.width, h: doc.height, pixels, period: (doc.width, doc.height) });
+        }
     }
     if o.reference == ReferenceMode::Side {
         if let Some(r) = reference {
@@ -376,6 +419,7 @@ mod tests {
             layer: None,
             onion: OnionMode::Off,
             tiled: TiledMode::Off,
+            stack: None,
         };
         let p = render_preview(&st, &o).unwrap();
         let img = image::load_from_memory(&p.png).unwrap().to_rgba8();
@@ -406,6 +450,7 @@ mod tests {
             layer: None,
             onion: OnionMode::Prev,
             tiled: TiledMode::Off,
+            stack: None,
         };
         let img = image::load_from_memory(&render_preview(&st, &o).unwrap().png).unwrap().to_rgba8();
         let ix = PAD as u32 + 1;
@@ -433,6 +478,7 @@ mod tests {
             layer: None,
             onion: OnionMode::Off,
             tiled: TiledMode::X,
+            stack: None,
         };
         let p = render_preview(&st, &o).unwrap();
         let img = image::load_from_memory(&p.png).unwrap().to_rgba8();

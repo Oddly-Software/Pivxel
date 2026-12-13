@@ -1,10 +1,15 @@
 //! Canvas & rendering tools: layer blend modes and the editor's tiled mode.
 
+use std::path::PathBuf;
+
 use serde_json::{json, Map, Value};
 
-use crate::canvas::{BlendMode, SharedStudioState, StudioState, TiledMode};
+use crate::canvas::{BlendMode, SharedStudioState, StackOptions, StudioState, TiledMode};
+use crate::export::{
+    export_stack_turntable_gif_file, export_stack_turntable_sheet_file, stack_turntable_json,
+};
 
-use super::handlers::{opt_bool, req_str, tool_err, tool_ok, ToolCallResult};
+use super::handlers::{opt_bool, req_non_negative_u32, req_str, tool_err, tool_ok, ToolCallResult};
 use super::protocol::INVALID_PARAMS;
 
 type ToolResult = Result<(ToolCallResult, bool), (i64, String)>;
@@ -28,6 +33,24 @@ pub(super) fn definitions() -> Vec<Value> {
                 "dim_copies": { "type": "boolean", "description": "Shade the repeated copies so the real canvas stands out (default: unchanged)" }
             }, "required": ["mode"] }
         }),
+        json!({
+            "name": "export_stack",
+            "description": "Export visible layers of a frame as a 2.5D sprite-stack turntable (bottom layer = z=0). Writes either a spinning animated GIF (.gif) or a turntable PNG sprite sheet (.png, with optional .json metadata).",
+            "inputSchema": { "type": "object", "properties": {
+                "path": { "type": "string", "description": "Output file path (.gif for spinning GIF, .png for turntable sprite sheet)" },
+                "format": { "type": "string", "enum": ["gif", "sheet"], "description": "Output format (default: inferred from path extension, .gif -> gif, else sheet)" },
+                "angles": { "type": "integer", "minimum": 1, "maximum": 360, "default": 16, "description": "Number of evenly spaced angles around 360 degrees" },
+                "start_angle": { "type": "number", "default": 0, "description": "Starting rotation angle in degrees" },
+                "step": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1, "description": "Vertical thickness per layer in pixels" },
+                "depth_shade": { "type": "boolean", "default": true, "description": "Subtly darken lower layers for 2.5D depth" },
+                "rotsprite": { "type": "boolean", "default": true, "description": "Use RotSprite (Scale2x) rotation for cleaner diagonal edges" },
+                "scale": { "type": "integer", "minimum": 1, "maximum": 8, "default": 4 },
+                "columns": { "type": "integer", "minimum": 1, "description": "Sheet columns (sheet format only; default: one row)" },
+                "json": { "type": "boolean", "default": false, "description": "Write sibling .json metadata (sheet format only)" },
+                "frame_index": { "type": "integer", "minimum": 0, "description": "Frame to stack (default: active frame)" },
+                "fps": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Playback FPS (GIF format only; default: project FPS)" }
+            }, "required": ["path"] }
+        }),
     ]
 }
 
@@ -35,6 +58,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
     Some(match name {
         "set_layer_blend" => set_layer_blend(args, state),
         "set_tiled_mode" => set_tiled_mode(args, state),
+        "export_stack" => export_stack(args, state),
         _ => return None,
     })
 }
@@ -77,6 +101,120 @@ fn set_tiled_mode(args: &Map<String, Value>, state: &SharedStudioState) -> ToolR
     g.last_mcp_tool = Some("set_tiled_mode".to_string());
     g.revision += 1;
     Ok((tool_ok(json!({ "tiled": mode.id(), "dim_copies": dim }).to_string()), true))
+}
+
+fn export_stack(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let raw_path = req_str(args, "path")?;
+    let path = PathBuf::from(raw_path);
+    let is_gif = match args.get("format").and_then(|v| v.as_str()) {
+        Some("gif") => true,
+        Some("sheet") => false,
+        Some(other) => {
+            return Ok((tool_err(format!("Unknown format '{}' (use 'gif' or 'sheet')", other)), false));
+        }
+        None => path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("gif")),
+    };
+    let angles = match args.get("angles") {
+        None | Some(Value::Null) => 16,
+        Some(_) => req_non_negative_u32(args, "angles")?,
+    };
+    let start_angle = match args.get("start_angle") {
+        None | Some(Value::Null) => 0.0f32,
+        Some(v) => match v.as_f64() {
+            Some(f) => f as f32,
+            None => return Ok((tool_err("start_angle must be a number".to_string()), false)),
+        },
+    };
+    let step = match args.get("step") {
+        None | Some(Value::Null) => 1,
+        Some(_) => req_non_negative_u32(args, "step")?.clamp(1, crate::canvas::stack::MAX_STACK_STEP),
+    };
+    let depth_shade = opt_bool(args, "depth_shade", true)?;
+    let rotsprite = opt_bool(args, "rotsprite", true)?;
+    let scale = match args.get("scale") {
+        None | Some(Value::Null) => 4,
+        Some(_) => req_non_negative_u32(args, "scale")?.clamp(1, 8),
+    };
+    let columns = match args.get("columns") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(req_non_negative_u32(args, "columns")?),
+    };
+    let write_json = opt_bool(args, "json", false)?;
+
+    let g = lock(state)?;
+    let frame_idx = match args.get("frame_index") {
+        None | Some(Value::Null) => g.doc.active_frame,
+        Some(_) => req_non_negative_u32(args, "frame_index")? as usize,
+    };
+    let fps = match args.get("fps") {
+        None | Some(Value::Null) => g.doc.fps,
+        Some(_) => req_non_negative_u32(args, "fps")?.clamp(1, 60),
+    };
+    let opts = StackOptions {
+        angle_deg: start_angle,
+        step,
+        depth_shade,
+        rotsprite,
+    };
+
+    if is_gif {
+        match export_stack_turntable_gif_file(&g.doc, frame_idx, angles, start_angle, opts, scale, fps, &path) {
+            Ok(info) => Ok((
+                tool_ok(
+                    json!({
+                        "path": path.display().to_string(),
+                        "format": "gif",
+                        "width": info.width,
+                        "height": info.height,
+                        "angles": info.frames,
+                        "colors": info.colors,
+                        "exact_colors": info.exact_colors,
+                    })
+                    .to_string(),
+                ),
+                false,
+            )),
+            Err(e) => Ok((tool_err(e), false)),
+        }
+    } else {
+        match export_stack_turntable_sheet_file(&g.doc, frame_idx, angles, start_angle, opts, scale, columns, &path) {
+            Ok((sw, sh, fw, fh)) => {
+                let mut json_path_out: Option<String> = None;
+                if write_json {
+                    let jp = path.with_extension("json");
+                    let image_name = path
+                        .file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "turntable.png".to_string());
+                    let deg_list = crate::canvas::stack::turntable_angles(angles, start_angle);
+                    let meta = stack_turntable_json(fw, fh, &deg_list, columns, &image_name, fps);
+                    let text = serde_json::to_vec_pretty(&meta).map_err(|e| (INVALID_PARAMS, e.to_string()))?;
+                    if let Err(e) = std::fs::write(&jp, text) {
+                        return Ok((tool_err(format!("Failed to write JSON: {}", e)), false));
+                    }
+                    json_path_out = Some(jp.display().to_string());
+                }
+                Ok((
+                    tool_ok(
+                        json!({
+                            "path": path.display().to_string(),
+                            "format": "sheet",
+                            "sheet_size": [sw, sh],
+                            "frame_size": [fw, fh],
+                            "angles": angles,
+                            "json_path": json_path_out,
+                        })
+                        .to_string(),
+                    ),
+                    false,
+                ))
+            }
+            Err(e) => Ok((tool_err(e), false)),
+        }
+    }
 }
 
 #[cfg(test)]

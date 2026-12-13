@@ -21,6 +21,9 @@ pub enum MenuAction {
     LoadReference,
     ClearReference,
     NewLayer,
+    DuplicateLayer,
+    MoveLayerUp,
+    MoveLayerDown,
     DeleteLayer,
     FlipLayerH,
     FlipLayerV,
@@ -73,6 +76,7 @@ pub enum MenuAction {
     TiledX,
     TiledY,
     ToggleTiledDim,
+    ToggleStackPreview,
     /// Run the mod command with this index in `ModManager::commands`.
     ModCommand(usize),
     ReloadMods,
@@ -103,10 +107,13 @@ pub struct MenuContext {
     pub iso_tile_w: u32,
     /// The active layer has a pixel layer below it that can take a merge.
     pub can_merge_down: bool,
+    pub can_move_layer_up: bool,
+    pub can_move_layer_down: bool,
     /// The sprite has tilemap layers and the selection doesn't start on their grid.
     pub crop_off_tile_grid: bool,
     pub tiled: crate::canvas::TiledMode,
     pub tiled_dim: bool,
+    pub stack_preview: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -241,6 +248,9 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
             "Layer",
             vec![
                 item("New Layer", "", NewLayer, e),
+                item("Duplicate Layer", "", DuplicateLayer, e),
+                item("Move Layer Up", "", MoveLayerUp, e && c.can_move_layer_up),
+                item("Move Layer Down", "", MoveLayerDown, e && c.can_move_layer_down),
                 item("Delete Layer", "", DeleteLayer, e && c.many_layers),
                 check("Lock Layer", "", ToggleLayerLock, e, c.layer_locked),
                 Entry::Sep,
@@ -288,6 +298,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
             vec![
                 check("Pixel Grid", "", ToggleGrid, e, c.grid),
                 check("Onion Skin", "", ToggleOnion, e, c.onion),
+                check("2.5D Stack Preview", "", ToggleStackPreview, e, c.stack_preview),
                 Entry::Sep,
                 check("Isometric Mode", "K", ToggleIso, e, c.iso),
                 check("Iso Tile 8x4", "", IsoTile8, e, c.iso_tile_w == 8),

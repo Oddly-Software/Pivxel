@@ -7,7 +7,7 @@ use crate::canvas::draw;
 use crate::canvas::lint::{lint, LintOptions};
 use crate::canvas::reference::load_png_pixels;
 use crate::canvas::{parse_hex_color, ReferenceImage, RgbaColor, SharedStudioState, StudioState};
-use crate::preview::{base64_encode, render_preview, OnionMode, PreviewOptions, ReferenceMode};
+use crate::preview::{base64_encode, render_preview, OnionMode, PreviewOptions, ReferenceMode, StackPreview};
 
 use super::handlers::{
     opt_bool, req_i32, req_non_negative_u32, req_str, tool_err, tool_ok, ToolCallContent,
@@ -36,7 +36,12 @@ pub(super) fn definitions() -> Vec<Value> {
                 "layer": { "type": "string", "description": "Show only this layer instead of the composite" },
                 "onion": { "type": "string", "enum": ["off", "prev", "next", "both"], "default": "off", "description": "Onion skin: ghost the previous frame (red) and/or next frame (blue) under each shown frame, to check motion and contact points between frames" },
                 "columns": { "type": "integer", "minimum": 1, "default": 4 },
-                "tiled": { "type": "string", "enum": ["off", "both", "x", "y"], "default": "off", "description": "Tiled mode: repeat each frame 3x3 (both), 3x1 (x) or 1x3 (y) to check that a texture or pattern tiles seamlessly; ruler numbers wrap at the canvas size" }
+                "tiled": { "type": "string", "enum": ["off", "both", "x", "y"], "default": "off", "description": "Tiled mode: repeat each frame 3x3 (both), 3x1 (x) or 1x3 (y) to check that a texture or pattern tiles seamlessly; ruler numbers wrap at the canvas size" },
+                "stack_angle": { "type": "number", "description": "Render visible layers as a 2.5D sprite stack (bottom layer = z=0) rotated by this angle in degrees" },
+                "stack_angles": { "type": "array", "items": { "type": "number" }, "description": "Render a 2.5D sprite stack turnaround at these angles (degrees), e.g. [0, 45, 90, 135, 180, 225, 270, 315]" },
+                "stack_step": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1, "description": "Vertical thickness per layer in pixels when using stack_angle / stack_angles" },
+                "stack_shade": { "type": "boolean", "default": true, "description": "Subtly darken lower layers for 2.5D depth" },
+                "stack_rotsprite": { "type": "boolean", "default": true, "description": "Use RotSprite (Scale2x) rotation for cleaner diagonal edges in 2.5D stack preview" }
             }, "required": [] }
         }),
         json!({
@@ -398,6 +403,36 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         Some(t) => t,
         None => return Ok((tool_err("Unknown tiled value (use off, both, x or y)".to_string()), false)),
     };
+    let stack = {
+        let mut angles: Vec<f32> = Vec::new();
+        if let Some(arr) = args.get("stack_angles").and_then(|v| v.as_array()) {
+            for v in arr {
+                let Some(a) = v.as_f64() else {
+                    return Ok((tool_err("stack_angles must be an array of numbers".to_string()), false));
+                };
+                angles.push(a as f32);
+            }
+        } else if let Some(v) = args.get("stack_angle").filter(|v| !v.is_null()) {
+            let Some(a) = v.as_f64() else {
+                return Ok((tool_err("stack_angle must be a number".to_string()), false));
+            };
+            angles.push(a as f32);
+        }
+        if angles.is_empty() {
+            None
+        } else {
+            let step = match args.get("stack_step") {
+                None | Some(Value::Null) => 1,
+                Some(_) => req_non_negative_u32(args, "stack_step")?.clamp(1, crate::canvas::stack::MAX_STACK_STEP),
+            };
+            Some(StackPreview {
+                angles,
+                step,
+                depth_shade: opt_bool(args, "stack_shade", true)?,
+                rotsprite: opt_bool(args, "stack_rotsprite", true)?,
+            })
+        }
+    };
     let opts = PreviewOptions {
         frames: frames.clone(),
         scale,
@@ -409,6 +444,7 @@ fn preview(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
         layer,
         onion,
         tiled,
+        stack,
     };
     match render_preview(&g, &opts) {
         Ok(p) => {

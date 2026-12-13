@@ -211,13 +211,13 @@ fn base_tool_definitions() -> Value {
         },
         {
             "name": "manage_layer",
-            "description": "Create, select, toggle visibility, show, hide, or delete a layer across all frames.",
+            "description": "Create, select, duplicate, reorder (move_up/move_down), toggle visibility, show, hide, or delete a layer across all frames.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["create", "select", "toggle_visibility", "show", "hide", "delete"],
+                        "enum": ["create", "select", "duplicate", "move_up", "move_down", "toggle_visibility", "show", "hide", "delete"],
                         "description": "Layer action to perform"
                     },
                     "name": {
@@ -1000,17 +1000,9 @@ fn call_save_project(
     let path = req_str(args, "path")?;
     if path.trim().is_empty() { return Ok((tool_err("Project path cannot be empty".to_string()), false)); }
     let guard = state.lock().map_err(|_| (INVALID_PARAMS, "StudioState lock poisoned".to_string()))?;
-    let bytes = serde_json::to_vec_pretty(&guard.doc).map_err(|e| (INVALID_PARAMS, format!("Project serialization failed: {}", e)))?;
-    if let Some(parent) = Path::new(path).parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                return Ok((tool_err(format!("Failed to create project directory: {}", e)), false));
-            }
-        }
-    }
-    match std::fs::write(Path::new(path), bytes) {
-        Ok(()) => Ok((tool_ok(json!({"path": path, "width": guard.doc.width, "height": guard.doc.height, "frames": guard.doc.frames.len()}).to_string()), false)),
-        Err(e) => Ok((tool_err(format!("Failed to save project: {}", e)), false)),
+    match crate::project::save_project(&guard.doc, Path::new(path)) {
+        Ok(()) => Ok((tool_ok(json!({"path": path, "width": guard.doc.width, "height": guard.doc.height, "frames": guard.doc.frames.len(), "format": if crate::project::is_binary_project_path(Path::new(path)) { "pvx" } else { "pivxel" }}).to_string()), false)),
+        Err(e) => Ok((tool_err(e), false)),
     }
 }
 

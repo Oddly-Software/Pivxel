@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 
-use crate::canvas::SharedStudioState;
+use crate::canvas::{SharedStudioState, StackOptions};
 use crate::export::{
-    export_cur_file, export_frame_png_file, export_gif_file, parse_hotspot, export_sprite_sheet_png_file, gif_delay_cs,
-    EXPORT_SCALE_PRESETS,
+    export_cur_file, export_frame_png_file, export_gif_file, export_sprite_sheet_png_file,
+    export_stack_turntable_gif_file, export_stack_turntable_sheet_file, gif_delay_cs,
+    parse_hotspot, EXPORT_SCALE_PRESETS,
 };
 
 use super::font::{measure_text, GLYPH_H};
@@ -23,8 +24,8 @@ pub fn show_export_modal(
     ui.modal_blocking = false;
     ui.draw_dim_overlay();
 
-    let mw = 264;
-    let mh = 166;
+    let mw = 296;
+    let mh = if modal.mode == ExportMode::Stack { 192 } else { 166 };
     let mx = (ui.buf.width as i32 - mw) / 2;
     let my = (ui.buf.height as i32 - mh) / 2;
     let win = Rect::new(mx, my, mw, mh);
@@ -37,6 +38,7 @@ pub fn show_export_modal(
             ExportMode::Gif => "EXPORT GIF",
             ExportMode::Cursor => "EXPORT CURSOR",
             ExportMode::Tilemap => "EXPORT TILEMAP",
+            ExportMode::Stack => "EXPORT 2.5D STACK",
             _ => "EXPORT PNG",
         },
     );
@@ -57,17 +59,20 @@ pub fn show_export_modal(
     let left = win.x + 8;
     let mut y = title_r.bottom() + 7;
 
-    let tab_w = (win.w - 16 - 16) / 5;
-    let tabs: [(ExportMode, &str, &str, &str, &str); 5] = [
+    let tab_w = (win.w - 16 - 15) / 6;
+    let stack_def = if modal.stack_as_gif { "turntable.gif" } else { "turntable.png" };
+    let stack_ext = if modal.stack_as_gif { "gif" } else { "png" };
+    let tabs: [(ExportMode, &str, &str, &str, &str); 6] = [
         (ExportMode::SingleFrame, "Frame", "Current frame as PNG", "sprite.png", "png"),
         (ExportMode::SpriteSheet, "Sheet", "All frames as a PNG sprite sheet", "spritesheet.png", "png"),
         (ExportMode::Gif, "GIF", "Animated GIF of all frames", "animation.gif", "gif"),
         (ExportMode::Cursor, "Cursor", "Windows .cur mouse cursor", "cursor.cur", "cur"),
         (ExportMode::Tilemap, "Map", "Tileset PNG + Tiled .tmj map (Godot, Unity, MonoGame)", "level.tmj", "tmj"),
+        (ExportMode::Stack, "Stack", "2.5D sprite stack turntable (layers = Z slices)", stack_def, stack_ext),
     ];
     for (i, (mode, label, tip, default, ext)) in tabs.into_iter().enumerate() {
         if ui.button(
-            Rect::new(left + (tab_w + 4) * i as i32, y, tab_w, 16),
+            Rect::new(left + (tab_w + 3) * i as i32, y, tab_w, 16),
             label,
             None,
             modal.mode == mode,
@@ -169,6 +174,111 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
     } else if modal.mode == ExportMode::Tilemap {
         ui.buf.draw_text(left, y + 3, "Writes level.tmj + level.png (tileset)", th.text_dim);
         y += 18;
+    } else if modal.mode == ExportMode::Stack {
+        // Row 1: Format (GIF / Sheet) + Angles presets
+        ui.buf.draw_text(left, y + (15 - GLYPH_H) / 2, "Out:", th.text);
+        if ui.button(
+            Rect::new(left + 32, y, 34, 15),
+            "GIF",
+            None,
+            modal.stack_as_gif,
+            true,
+            Some("Spinning animated GIF"),
+        ) && !modal.stack_as_gif
+        {
+            modal.stack_as_gif = true;
+            modal.path_input = swap_ext(&modal.path_input, "turntable.gif", "gif");
+        }
+        if ui.button(
+            Rect::new(left + 69, y, 42, 15),
+            "Sheet",
+            None,
+            !modal.stack_as_gif,
+            true,
+            Some("Horizontal PNG turntable sprite sheet"),
+        ) && modal.stack_as_gif
+        {
+            modal.stack_as_gif = false;
+            modal.path_input = swap_ext(&modal.path_input, "turntable.png", "png");
+        }
+
+        ui.buf.draw_text(left + 118, y + (15 - GLYPH_H) / 2, "Ang:", th.text);
+        let mut ax = left + 148;
+        for ang in [8u32, 16, 24, 32] {
+            let lbl = ang.to_string();
+            if ui.button(
+                Rect::new(ax, y, 22, 15),
+                &lbl,
+                None,
+                modal.stack_angles == ang,
+                true,
+                Some("Number of turntable angles around 360 degrees"),
+            ) {
+                modal.stack_angles = ang;
+            }
+            ax += 24;
+        }
+        y += 19;
+
+        // Row 2: Z-step, Shade, Crisp (RotSprite)
+        let step_lbl = format!("Z-Step: {}", modal.stack_step);
+        if ui.button(
+            Rect::new(left, y, 68, 15),
+            &step_lbl,
+            None,
+            modal.stack_step > 1,
+            true,
+            Some("Vertical thickness per layer (cycles 1-4)"),
+        ) {
+            modal.stack_step = if modal.stack_step >= 4 { 1 } else { modal.stack_step + 1 };
+        }
+        if ui.button(
+            Rect::new(left + 72, y, 52, 15),
+            "Shade",
+            None,
+            modal.stack_shade,
+            true,
+            Some("Subtly darken lower layers for 2.5D depth"),
+        ) {
+            modal.stack_shade = !modal.stack_shade;
+        }
+        if ui.button(
+            Rect::new(left + 128, y, 66, 15),
+            "RotSprite",
+            None,
+            modal.stack_rotsprite,
+            true,
+            Some("Scale2x-assisted rotation for cleaner diagonal edges"),
+        ) {
+            modal.stack_rotsprite = !modal.stack_rotsprite;
+        }
+        y += 19;
+
+        let (sw, sh) = {
+            let g = shared_state.lock().expect("studio state lock");
+            crate::canvas::stack::stack_dimensions(&g.doc, g.doc.active_frame, modal.stack_step)
+                .unwrap_or((doc_w, doc_h))
+        };
+        let info = if modal.stack_as_gif {
+            format!(
+                "GIF: {}x{} px, {} angles, {}fps",
+                sw.saturating_mul(modal.scale),
+                sh.saturating_mul(modal.scale),
+                modal.stack_angles,
+                fps
+            )
+        } else {
+            format!(
+                "Sheet: {}x{} ({}x{} x {} angles)",
+                sw.saturating_mul(modal.scale).saturating_mul(modal.stack_angles),
+                sh.saturating_mul(modal.scale),
+                sw.saturating_mul(modal.scale),
+                sh.saturating_mul(modal.scale),
+                modal.stack_angles
+            )
+        };
+        ui.buf.draw_text(left, y, &info, th.text_dim);
+        y += 13;
     } else if modal.mode == ExportMode::SingleFrame {
         let info = format!(
             "Out: {}x{} px (F{}/{})",
@@ -245,11 +355,13 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
             ExportMode::Gif => "animation.gif",
             ExportMode::Cursor => "cursor.cur",
             ExportMode::Tilemap => "level.tmj",
+            ExportMode::Stack => if modal.stack_as_gif { "turntable.gif" } else { "turntable.png" },
         };
         let (filter_name, ext) = match modal.mode {
             ExportMode::Gif => ("GIF Animation", "gif"),
             ExportMode::Cursor => ("Windows Cursor", "cur"),
             ExportMode::Tilemap => ("Tiled Map", "tmj"),
+            ExportMode::Stack if modal.stack_as_gif => ("GIF Animation", "gif"),
             _ => ("PNG Image", "png"),
         };
         if let Some(picked) = rfd::FileDialog::new()
@@ -298,6 +410,7 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                     ExportMode::Gif => "gif",
                     ExportMode::Cursor => "cur",
                     ExportMode::Tilemap => "tmj",
+                    ExportMode::Stack if modal.stack_as_gif => "gif",
                     _ => "png",
                 });
             }
@@ -340,6 +453,43 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
                             None => Err("Hotspot must look like x,y (e.g. 0,0)".to_string()),
                         },
                         ExportMode::Tilemap => crate::export::export_tilemap_files(&guard.doc, guard.doc.active_frame, modal.scale, &path).map(|_| ()),
+                        ExportMode::Stack => {
+                            let opts = StackOptions {
+                                angle_deg: 0.0,
+                                step: modal.stack_step,
+                                depth_shade: modal.stack_shade,
+                                rotsprite: modal.stack_rotsprite,
+                            };
+                            if modal.stack_as_gif {
+                                export_stack_turntable_gif_file(
+                                    &guard.doc,
+                                    guard.doc.active_frame,
+                                    modal.stack_angles,
+                                    0.0,
+                                    opts,
+                                    modal.scale,
+                                    guard.doc.fps,
+                                    &path,
+                                )
+                                .map(|i| {
+                                    if !i.exact_colors {
+                                        gif_warning = true;
+                                    }
+                                })
+                            } else {
+                                export_stack_turntable_sheet_file(
+                                    &guard.doc,
+                                    guard.doc.active_frame,
+                                    modal.stack_angles,
+                                    0.0,
+                                    opts,
+                                    modal.scale,
+                                    None,
+                                    &path,
+                                )
+                                .map(|_| ())
+                            }
+                        }
                     };
                     modal.status = Some(match res {
                         Ok(()) if gif_warning => Ok(format!("Saved (>255 colors, reduced): {}", path.display())),
@@ -367,7 +517,15 @@ Exact colors up to 255; <50% alpha = transparent", gif_delay_cs(fps)));
 /// Keep the user's file name but switch its extension; fall back to `default`.
 fn swap_ext(path: &str, default: &str, ext: &str) -> String {
     let p = path.trim();
-    if p.is_empty() || p == "sprite.png" || p == "spritesheet.png" || p == "animation.gif" || p == "cursor.cur" {
+    if p.is_empty()
+        || p == "sprite.png"
+        || p == "spritesheet.png"
+        || p == "animation.gif"
+        || p == "cursor.cur"
+        || p == "level.tmj"
+        || p == "turntable.gif"
+        || p == "turntable.png"
+    {
         return default.to_string();
     }
     let mut pb = std::path::PathBuf::from(p);

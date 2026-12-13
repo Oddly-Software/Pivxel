@@ -14,6 +14,7 @@ pub mod tilemap;
 pub mod tools;
 pub mod transform;
 pub mod blend;
+pub mod stack;
 pub mod tiled;
 
 pub use reference::ReferenceImage;
@@ -32,6 +33,7 @@ pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
 pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind};
 pub use transform::Transform;
 pub use blend::BlendMode;
+pub use stack::{StackImage, StackOptions};
 pub use tiled::TiledMode;
 
 pub type SharedStudioState = Arc<Mutex<StudioState>>;

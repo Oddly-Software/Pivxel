@@ -5,10 +5,201 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::canvas::reference::load_png_pixels;
-use crate::canvas::{CanvasDocument, Frame, Layer, Palette, RgbaColor};
+use crate::canvas::{BlendMode, CanvasDocument, ColorMode, Frame, Layer, Palette, RgbaColor};
 
 pub const PROJECT_EXT: &str = "pivxel";
+pub const BINARY_EXT: &str = "pvx";
 pub const MAX_RECENT: usize = 12;
+
+const PVX_MAGIC: &[u8; 4] = b"PVXL";
+const PVX_VERSION: u16 = 1;
+const PVX_FLAG_ZLIB: u16 = 1;
+
+#[derive(Serialize, Deserialize)]
+struct PvxLayerMeta {
+    name: String,
+    visible: bool,
+    opacity: u8,
+    locked: bool,
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    blend: BlendMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tiles: Option<crate::canvas::tilemap::TileGrid>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PvxFrameMeta {
+    layers: Vec<PvxLayerMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct PvxMeta {
+    width: u32,
+    height: u32,
+    active_frame: usize,
+    active_layer: usize,
+    palette: Palette,
+    fps: u32,
+    #[serde(default)]
+    color_mode: ColorMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tileset: Option<crate::canvas::tilemap::Tileset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tags: Vec<crate::canvas::AnimationTag>,
+    frames: Vec<PvxFrameMeta>,
+}
+
+pub fn is_binary_project_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case(BINARY_EXT))
+        .unwrap_or(false)
+}
+
+/// Encode a `CanvasDocument` into Pivxel's compact binary `.pvx` format:
+/// `PVXL` magic + version + flags + zlib-compressed (metadata JSON + raw packed RGBA layers).
+pub fn encode_binary_project(doc: &CanvasDocument) -> Result<Vec<u8>, String> {
+    validate_project(doc)?;
+    let meta = PvxMeta {
+        width: doc.width,
+        height: doc.height,
+        active_frame: doc.active_frame,
+        active_layer: doc.active_layer,
+        palette: doc.palette.clone(),
+        fps: doc.fps,
+        color_mode: doc.color_mode,
+        tileset: doc.tileset.clone(),
+        tags: doc.tags.clone(),
+        frames: doc
+            .frames
+            .iter()
+            .map(|f| PvxFrameMeta {
+                duration_ms: f.duration_ms,
+                layers: f
+                    .layers
+                    .iter()
+                    .map(|l| PvxLayerMeta {
+                        name: l.name.clone(),
+                        visible: l.visible,
+                        opacity: l.opacity,
+                        locked: l.locked,
+                        blend: l.blend,
+                        tiles: l.tiles.clone(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    let meta_bytes =
+        serde_json::to_vec(&meta).map_err(|e| format!("Binary metadata serialization failed: {}", e))?;
+    let meta_len = u32::try_from(meta_bytes.len())
+        .map_err(|_| "Binary metadata exceeds 4 GiB limit".to_string())?;
+
+    let pixel_count = (doc.width as usize) * (doc.height as usize);
+    let total_layers: usize = doc.frames.iter().map(|f| f.layers.len()).sum();
+    let mut raw = Vec::with_capacity(4 + meta_bytes.len() + total_layers * pixel_count * 4);
+    raw.extend_from_slice(&meta_len.to_le_bytes());
+    raw.extend_from_slice(&meta_bytes);
+    for frame in &doc.frames {
+        for layer in &frame.layers {
+            for px in &layer.pixels {
+                raw.extend_from_slice(&[px.r, px.g, px.b, px.a]);
+            }
+        }
+    }
+
+    let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&raw, 6);
+    let mut out = Vec::with_capacity(8 + compressed.len());
+    out.extend_from_slice(PVX_MAGIC);
+    out.extend_from_slice(&PVX_VERSION.to_le_bytes());
+    out.extend_from_slice(&PVX_FLAG_ZLIB.to_le_bytes());
+    out.extend_from_slice(&compressed);
+    Ok(out)
+}
+
+/// Decode a binary `.pvx` buffer back into a `CanvasDocument`.
+pub fn decode_binary_project(bytes: &[u8]) -> Result<CanvasDocument, String> {
+    if bytes.len() < 8 || &bytes[0..4] != PVX_MAGIC {
+        return Err("Not a valid Pivxel binary (.pvx) file".to_string());
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if version != PVX_VERSION {
+        return Err(format!("Unsupported .pvx version {} (expected {})", version, PVX_VERSION));
+    }
+    let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
+    let payload: std::borrow::Cow<'_, [u8]> = if (flags & PVX_FLAG_ZLIB) != 0 {
+        let decompressed = miniz_oxide::inflate::decompress_to_vec_zlib(&bytes[8..])
+            .map_err(|e| format!("Failed to decompress .pvx payload: {:?}", e))?;
+        std::borrow::Cow::Owned(decompressed)
+    } else {
+        std::borrow::Cow::Borrowed(&bytes[8..])
+    };
+
+    if payload.len() < 4 {
+        return Err("Corrupt .pvx file: missing metadata length".to_string());
+    }
+    let meta_len = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]) as usize;
+    let meta_end = 4usize
+        .checked_add(meta_len)
+        .ok_or_else(|| "Corrupt .pvx file: metadata length overflow".to_string())?;
+    if payload.len() < meta_end {
+        return Err("Corrupt .pvx file: truncated metadata".to_string());
+    }
+    let meta: PvxMeta = serde_json::from_slice(&payload[4..meta_end])
+        .map_err(|e| format!("Corrupt .pvx metadata: {}", e))?;
+
+    CanvasDocument::validate_dimensions(meta.width, meta.height)?;
+    let pixel_count = (meta.width as usize) * (meta.height as usize);
+    let layer_bytes = pixel_count
+        .checked_mul(4)
+        .ok_or_else(|| "Corrupt .pvx file: pixel buffer size overflow".to_string())?;
+
+    let mut offset = meta_end;
+    let mut frames = Vec::with_capacity(meta.frames.len());
+    for fm in meta.frames {
+        let mut layers = Vec::with_capacity(fm.layers.len());
+        for lm in fm.layers {
+            let next_offset = offset
+                .checked_add(layer_bytes)
+                .ok_or_else(|| "Corrupt .pvx file: pixel offset overflow".to_string())?;
+            if payload.len() < next_offset {
+                return Err("Corrupt .pvx file: truncated pixel data".to_string());
+            }
+            let slice = &payload[offset..next_offset];
+            let mut pixels = Vec::with_capacity(pixel_count);
+            for ch in slice.chunks_exact(4) {
+                pixels.push(RgbaColor::new(ch[0], ch[1], ch[2], ch[3]));
+            }
+            offset = next_offset;
+            layers.push(Layer {
+                name: lm.name,
+                visible: lm.visible,
+                pixels,
+                opacity: lm.opacity,
+                locked: lm.locked,
+                blend: lm.blend,
+                tiles: lm.tiles,
+            });
+        }
+        frames.push(Frame { layers, duration_ms: fm.duration_ms });
+    }
+
+    Ok(CanvasDocument {
+        width: meta.width,
+        height: meta.height,
+        frames,
+        active_frame: meta.active_frame,
+        active_layer: meta.active_layer,
+        palette: meta.palette,
+        fps: meta.fps,
+        color_mode: meta.color_mode,
+        tileset: meta.tileset,
+        tags: meta.tags,
+        origin: (0, 0),
+    })
+}
 
 pub fn validate_project(doc: &CanvasDocument) -> Result<(), String> {
     CanvasDocument::validate_dimensions(doc.width, doc.height)?;
@@ -42,15 +233,22 @@ pub fn normalize(doc: &mut CanvasDocument) {
 
 pub fn load_project(path: &Path) -> Result<CanvasDocument, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Failed to read project: {}", e))?;
-    let mut doc: CanvasDocument =
-        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Pivxel project: {}", e))?;
+    let mut doc: CanvasDocument = if bytes.starts_with(PVX_MAGIC) {
+        decode_binary_project(&bytes)?
+    } else {
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Pivxel project: {}", e))?
+    };
     validate_project(&doc)?;
     normalize(&mut doc);
     Ok(doc)
 }
 
 pub fn save_project(doc: &CanvasDocument, path: &Path) -> Result<(), String> {
-    let bytes = serde_json::to_vec_pretty(doc).map_err(|e| format!("Project serialization failed: {}", e))?;
+    let bytes = if is_binary_project_path(path) {
+        encode_binary_project(doc)?
+    } else {
+        serde_json::to_vec_pretty(doc).map_err(|e| format!("Project serialization failed: {}", e))?
+    };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {}", e))?;
@@ -100,7 +298,11 @@ pub fn open_any_with_notes(path: &Path) -> Result<(CanvasDocument, Vec<String>),
 pub fn is_project_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case(PROJECT_EXT) || e.eq_ignore_ascii_case("json"))
+        .map(|e| {
+            e.eq_ignore_ascii_case(PROJECT_EXT)
+                || e.eq_ignore_ascii_case(BINARY_EXT)
+                || e.eq_ignore_ascii_case("json")
+        })
         .unwrap_or(false)
 }
 

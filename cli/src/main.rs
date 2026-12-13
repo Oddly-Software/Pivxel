@@ -69,6 +69,24 @@ enum Cmd {
         /// Pixel scale (1..8)
         #[arg(long, default_value_t = 1)]
         scale: u32,
+        /// Write a 2.5D sprite-stack turntable sprite sheet PNG (layers = Z slices)
+        #[arg(long)]
+        stack_sheet: Option<PathBuf>,
+        /// Write a 2.5D sprite-stack spinning GIF (layers = Z slices)
+        #[arg(long)]
+        stack_gif: Option<PathBuf>,
+        /// Number of angles for --stack-sheet / --stack-gif (default: 16)
+        #[arg(long, default_value_t = 16)]
+        angles: u32,
+        /// Vertical thickness per layer in pixels for stack exports (1..8)
+        #[arg(long, default_value_t = 1)]
+        stack_step: u32,
+        /// Disable depth shading on lower layers in stack exports
+        #[arg(long)]
+        no_shade: bool,
+        /// Disable RotSprite rotation in stack exports (use plain nearest-neighbor)
+        #[arg(long)]
+        no_rotsprite: bool,
     },
     /// Render what Claude sees: the sprite scaled up with grid and rulers
     Preview {
@@ -186,9 +204,33 @@ fn run(cmd: Cmd) -> Result<(), String> {
     match cmd {
         Cmd::New { file, size, frames, fps } => new(&file, &size, frames, fps),
         Cmd::Info { file } => info(&open_any(&file)?),
-        Cmd::Export { file, png, frame, sheet, json, columns, gif, tag, scale } => {
-            if png.is_none() && sheet.is_none() && gif.is_none() {
-                return Err("Nothing to export: give --png, --sheet and/or --gif".into());
+        Cmd::Export {
+            file,
+            png,
+            frame,
+            sheet,
+            json,
+            columns,
+            gif,
+            tag,
+            scale,
+            stack_sheet,
+            stack_gif,
+            angles,
+            stack_step,
+            no_shade,
+            no_rotsprite,
+        } => {
+            if png.is_none()
+                && sheet.is_none()
+                && gif.is_none()
+                && stack_sheet.is_none()
+                && stack_gif.is_none()
+            {
+                return Err(
+                    "Nothing to export: give --png, --sheet, --gif, --stack-sheet and/or --stack-gif"
+                        .into(),
+                );
             }
             if !(1..=8).contains(&scale) {
                 return Err("--scale must be 1..8".into());
@@ -210,6 +252,39 @@ fn run(cmd: Cmd) -> Result<(), String> {
             if let Some(p) = gif {
                 let i = export_gif_frames_file(&doc, &play, scale, &p)?;
                 done(&p, &format!("{} frames, {} colors", i.frames, i.colors));
+            }
+            let stack_opts = pivxel::canvas::StackOptions {
+                angle_deg: 0.0,
+                step: stack_step.clamp(1, pivxel::canvas::stack::MAX_STACK_STEP),
+                depth_shade: !no_shade,
+                rotsprite: !no_rotsprite,
+            };
+            let stack_frame = frame.unwrap_or(doc.active_frame);
+            if let Some(p) = stack_sheet {
+                let (sw, sh, fw, fh) = pivxel::export::export_stack_turntable_sheet_file(
+                    &doc,
+                    stack_frame,
+                    angles,
+                    0.0,
+                    stack_opts,
+                    scale,
+                    columns,
+                    &p,
+                )?;
+                done(&p, &format!("{}x{} ({}x{} x {} angles)", sw, sh, fw, fh, angles));
+            }
+            if let Some(p) = stack_gif {
+                let i = pivxel::export::export_stack_turntable_gif_file(
+                    &doc,
+                    stack_frame,
+                    angles,
+                    0.0,
+                    stack_opts,
+                    scale,
+                    doc.fps,
+                    &p,
+                )?;
+                done(&p, &format!("{} angles, {} colors", i.frames, i.colors));
             }
             Ok(())
         }
@@ -251,6 +326,7 @@ fn run(cmd: Cmd) -> Result<(), String> {
                     layer: None,
                     onion,
                     tiled,
+                    stack: None,
                 },
             )?;
             write_file(&out, &p.png)?;

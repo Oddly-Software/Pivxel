@@ -22,6 +22,7 @@ use crate::mcp::McpHttpServerHandle;
 use crate::ui::canvas_view::{show_canvas_view, CanvasCache};
 use crate::ui::export_modal::show_export_modal;
 use crate::ui::pixel_snap_modal::PixelSnapModalState;
+use crate::ui::stack_preview::{show_stack_preview, StackPreviewState};
 use crate::ui::layers_panel::show_layers_panel;
 use crate::ui::palette_panel::show_palette_panel;
 use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey, TextEditState};
@@ -133,6 +134,7 @@ pub struct PivxelApp {
     pub tag_modal: crate::ui::tag_modal::TagModalState,
     pub replace_color_modal: crate::ui::replace_color_modal::ReplaceColorModalState,
     pub pixel_snap_modal: PixelSnapModalState,
+    pub stack_preview: StackPreviewState,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
@@ -224,6 +226,7 @@ impl PivxelApp {
             tag_modal: Default::default(),
             replace_color_modal: Default::default(),
             pixel_snap_modal: Default::default(),
+            stack_preview: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
             mcp_status,
@@ -463,12 +466,15 @@ impl PivxelApp {
                 let (layers, i) = (&g.doc.frames[0].layers, g.doc.active_layer);
                 i > 0 && layers[i].tiles.is_none() && layers[i - 1].tiles.is_none() && !layers[i - 1].locked
             },
+            can_move_layer_up: g.doc.active_layer + 1 < g.doc.frames[0].layers.len(),
+            can_move_layer_down: g.doc.active_layer > 0,
             crop_off_tile_grid: match (g.doc.tile_grid_step(), g.selection.as_ref().and_then(|s| s.clamped(g.doc.width, g.doc.height))) {
                 (Some((tw, th)), Some(s)) => s.x as u32 % tw != 0 || s.y as u32 % th != 0,
                 _ => false,
             },
             tiled: g.tiled,
             tiled_dim: g.tiled_dim,
+            stack_preview: self.stack_preview.open,
         }
     }
 
@@ -573,8 +579,11 @@ impl PivxelApp {
             return;
         }
         let mut dlg = rfd::FileDialog::new()
-            .add_filter("Pivxel sprite, PNG or Aseprite", &[project::PROJECT_EXT, "png", "json", "aseprite", "ase"])
-            .add_filter("Pivxel project", &[project::PROJECT_EXT, "json"])
+            .add_filter(
+                "Pivxel sprite, PNG or Aseprite",
+                &[project::PROJECT_EXT, project::BINARY_EXT, "png", "json", "aseprite", "ase"],
+            )
+            .add_filter("Pivxel project (.pivxel, .pvx)", &[project::PROJECT_EXT, project::BINARY_EXT, "json"])
             .add_filter("PNG image", &["png"])
             .add_filter("Aseprite file", &["aseprite", "ase"]);
         if let Some(d) = start_dir {
@@ -624,7 +633,8 @@ impl PivxelApp {
                     .map(|s| format!("{}.{}", s.to_string_lossy(), project::PROJECT_EXT))
                     .unwrap_or_else(|| format!("sprite.{}", project::PROJECT_EXT));
                 let mut dlg = rfd::FileDialog::new()
-                    .add_filter("Pivxel project", &[project::PROJECT_EXT])
+                    .add_filter("Pivxel JSON project (*.pivxel)", &[project::PROJECT_EXT])
+                    .add_filter("Pivxel Binary project (*.pvx)", &[project::BINARY_EXT])
                     .set_file_name(&default_name);
                 if let Some(dir) = self.current_path.as_deref().and_then(|p| p.parent()) {
                     dlg = dlg.set_directory(dir);
@@ -786,6 +796,27 @@ impl PivxelApp {
                 let mut g = state.lock().expect("studio state lock");
                 let n = (1..).find(|i| !g.doc.frames[0].layers.iter().any(|l| l.name == format!("Layer {}", i))).unwrap_or(1);
                 let _ = g.apply_manage_layer("create", &format!("Layer {}", n));
+            }
+            DuplicateLayer => {
+                let mut g = state.lock().expect("studio state lock");
+                if let Err(e) = g.apply_duplicate_layer() {
+                    drop(g);
+                    self.set_notice(Err(e));
+                }
+            }
+            MoveLayerUp => {
+                let mut g = state.lock().expect("studio state lock");
+                if let Err(e) = g.apply_move_layer(1) {
+                    drop(g);
+                    self.set_notice(Err(e));
+                }
+            }
+            MoveLayerDown => {
+                let mut g = state.lock().expect("studio state lock");
+                if let Err(e) = g.apply_move_layer(-1) {
+                    drop(g);
+                    self.set_notice(Err(e));
+                }
             }
             DeleteLayer => {
                 let mut g = state.lock().expect("studio state lock");
@@ -978,6 +1009,9 @@ impl PivxelApp {
             ToggleTiledDim => {
                 let mut g = state.lock().expect("studio state lock");
                 g.tiled_dim = !g.tiled_dim;
+            }
+            ToggleStackPreview => {
+                self.stack_preview.toggle();
             }
             ModCommand(i) => {
                 self.tool_ctrl.abort_stroke();
@@ -1247,6 +1281,10 @@ impl PivxelApp {
         self.text_edit.order.clear();
         let blocked = modal_open || self.menu.is_open();
         let editor = self.view == View::Editor;
+        let stack_blocks = editor
+            && self
+                .stack_preview
+                .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y);
 
         // 1. Canvas viewport
         if editor {
@@ -1257,7 +1295,7 @@ impl PivxelApp {
                 focused_input: &mut self.focused_input,
                 active_slider: &mut self.active_slider,
                 tooltip: None,
-                modal_blocking: blocked,
+                modal_blocking: blocked || stack_blocks,
                 start_time: self.start_time,
                 text: &mut self.text_edit,
             };
@@ -1280,6 +1318,7 @@ impl PivxelApp {
         // Pick the mouse cursor: the tool icon over the canvas, a hand while panning.
         self.cursor_want = if editor
             && !blocked
+            && !stack_blocks
             && canvas_rect.contains(self.input.mouse_x, self.input.mouse_y)
         {
             if self.input.space_down || self.input.middle_down {
@@ -1374,6 +1413,7 @@ impl PivxelApp {
                     &mut self.timeline_scroll,
                     &mut self.tag_modal,
                 );
+                show_stack_preview(&mut ui, canvas_rect, &self.shared_state, &mut self.stack_preview);
                 show_status_bar(
                     &mut ui,
                     status_rect,
@@ -1552,6 +1592,7 @@ impl PivxelApp {
 
         self.handle_shortcuts();
         let next_anim = advance_playback(&self.shared_state, &mut self.playback);
+        let next_spin = self.stack_preview.advance_spin();
 
         let (before_panels, after_panels) = self.render_ui_pass();
         if after_panels != before_panels {
@@ -1579,7 +1620,13 @@ impl PivxelApp {
         self.input.begin_frame();
 
         if self.playback.playing {
-            next_anim.or_else(|| advance_playback(&self.shared_state, &mut self.playback))
+            let anim = next_anim.or_else(|| advance_playback(&self.shared_state, &mut self.playback));
+            match (anim, next_spin) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            }
+        } else if let Some(spin) = next_spin {
+            Some(spin)
         } else if self.focused_input.is_some() {
             Some(Duration::from_millis(250))
         } else if self.view == View::Editor

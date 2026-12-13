@@ -845,3 +845,256 @@ pub fn export_tilemap_files(
     std::fs::write(map_path, text).map_err(|e| format!("Failed to write map: {}", e))?;
     Ok(TilemapExportInfo { image_path, layers: tile_layers.len(), tiles: ts.tiles.len(), cols, rows })
 }
+
+/// Render `angles` evenly spaced 2.5D sprite-stack rotations of `frame_idx` into
+/// a horizontal (or `columns`-wide) sprite sheet.
+/// Returns `(sheet_w, sheet_h, frame_w, frame_h, rgba)`.
+pub fn render_stack_turntable_sheet(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    angles: u32,
+    start_deg: f32,
+    opts: crate::canvas::StackOptions,
+    scale: u32,
+    columns: Option<u32>,
+) -> Result<(u32, u32, u32, u32, Vec<u8>), String> {
+    if scale == 0 {
+        return Err("Scale factor must be >= 1".to_string());
+    }
+    if angles == 0 || angles > 360 {
+        return Err("Angles must be between 1 and 360".to_string());
+    }
+    if columns == Some(0) {
+        return Err("Sprite sheet columns must be >= 1".to_string());
+    }
+
+    let (base_w, base_h) = crate::canvas::stack::stack_dimensions(doc, frame_idx, opts.step)?;
+    let fw = base_w.checked_mul(scale).ok_or_else(|| "Scaled width overflow".to_string())?;
+    let fh = base_h.checked_mul(scale).ok_or_else(|| "Scaled height overflow".to_string())?;
+    let cols = columns.unwrap_or(angles);
+    let rows = angles.div_ceil(cols);
+    let sheet_w = cols.checked_mul(fw).ok_or_else(|| "Sheet width overflow".to_string())?;
+    let sheet_h = rows.checked_mul(fh).ok_or_else(|| "Sheet height overflow".to_string())?;
+    let total_pixels = (sheet_w as usize)
+        .checked_mul(sheet_h as usize)
+        .ok_or_else(|| "Sheet buffer size overflow".to_string())?;
+    if total_pixels > MAX_EXPORT_PIXELS {
+        return Err("Turntable sheet dimensions exceed maximum export pixel limit".to_string());
+    }
+
+    let mut sheet = vec![0u8; total_pixels * 4];
+    let deg_list = crate::canvas::stack::turntable_angles(angles, start_deg);
+    let row_bytes = (fw as usize) * 4;
+    let sheet_stride = (sheet_w as usize) * 4;
+
+    for (idx, deg) in deg_list.into_iter().enumerate() {
+        let mut o = opts;
+        o.angle_deg = deg;
+        let stack = crate::canvas::stack::render_stack(doc, frame_idx, o)?;
+        let (_, _, rgba) = scale_nearest(&stack.pixels, stack.width, stack.height, scale)?;
+        let col = (idx as u32) % cols;
+        let row = (idx as u32) / cols;
+        let dst_x = (col * fw) as usize * 4;
+        let dst_y = (row * fh) as usize;
+        for y in 0..fh as usize {
+            let src_start = y * row_bytes;
+            let dst_start = (dst_y + y) * sheet_stride + dst_x;
+            sheet[dst_start..dst_start + row_bytes].copy_from_slice(&rgba[src_start..src_start + row_bytes]);
+        }
+    }
+
+    Ok((sheet_w, sheet_h, fw, fh, sheet))
+}
+
+/// Export a 2.5D sprite-stack turntable sprite sheet PNG.
+/// Returns `(sheet_w, sheet_h, frame_w, frame_h)`.
+pub fn export_stack_turntable_sheet_file(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    angles: u32,
+    start_deg: f32,
+    opts: crate::canvas::StackOptions,
+    scale: u32,
+    columns: Option<u32>,
+    path: &Path,
+) -> Result<(u32, u32, u32, u32), String> {
+    let (sw, sh, fw, fh, rgba) =
+        render_stack_turntable_sheet(doc, frame_idx, angles, start_deg, opts, scale, columns)?;
+    let png = encode_rgba_png(sw, sh, &rgba)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(path, png).map_err(|e| format!("Failed to write turntable PNG: {}", e))?;
+    Ok((sw, sh, fw, fh))
+}
+
+/// Aseprite-compatible array JSON metadata for a 2.5D turntable sprite sheet.
+pub fn stack_turntable_json(
+    frame_w: u32,
+    frame_h: u32,
+    angles: &[f32],
+    columns: Option<u32>,
+    image_name: &str,
+    fps: u32,
+) -> serde_json::Value {
+    use serde_json::json;
+    let n = angles.len().max(1) as u32;
+    let cols = columns.unwrap_or(n).max(1);
+    let rows = n.div_ceil(cols);
+    let dur_ms = (1000.0 / fps.max(1) as f64).round() as u32;
+    let frames: Vec<serde_json::Value> = angles
+        .iter()
+        .enumerate()
+        .map(|(i, deg)| {
+            let x = (i as u32 % cols) * frame_w;
+            let y = (i as u32 / cols) * frame_h;
+            json!({
+                "filename": format!("angle_{:03}", deg.round() as i32 % 360),
+                "angle": deg,
+                "frame": { "x": x, "y": y, "w": frame_w, "h": frame_h },
+                "rotated": false,
+                "trimmed": false,
+                "spriteSourceSize": { "x": 0, "y": 0, "w": frame_w, "h": frame_h },
+                "sourceSize": { "w": frame_w, "h": frame_h },
+                "duration": dur_ms,
+            })
+        })
+        .collect();
+    json!({
+        "frames": frames,
+        "meta": {
+            "app": "Pivxel",
+            "version": env!("CARGO_PKG_VERSION"),
+            "image": image_name,
+            "format": "RGBA8888",
+            "size": { "w": cols * frame_w, "h": rows * frame_h },
+            "scale": "1",
+        }
+    })
+}
+
+/// Encode a 2.5D sprite-stack spinning turntable as a looping animated GIF.
+pub fn export_stack_turntable_gif_bytes(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    angles: u32,
+    start_deg: f32,
+    opts: crate::canvas::StackOptions,
+    scale: u32,
+    fps: u32,
+) -> Result<(Vec<u8>, GifInfo), String> {
+    if scale == 0 {
+        return Err("Scale factor must be >= 1".to_string());
+    }
+    if angles == 0 || angles > 360 {
+        return Err("Angles must be between 1 and 360".to_string());
+    }
+
+    let deg_list = crate::canvas::stack::turntable_angles(angles, start_deg);
+    let mut frames = Vec::with_capacity(deg_list.len());
+    let (mut out_w, mut out_h) = (0u32, 0u32);
+    for deg in deg_list {
+        let mut o = opts;
+        o.angle_deg = deg;
+        let stack = crate::canvas::stack::render_stack(doc, frame_idx, o)?;
+        let (w, h, rgba) = scale_nearest(&stack.pixels, stack.width, stack.height, scale)?;
+        out_w = w;
+        out_h = h;
+        frames.push(rgba);
+    }
+    if out_w > u16::MAX as u32 || out_h > u16::MAX as u32 {
+        return Err("GIF dimensions exceed 65535 px".into());
+    }
+
+    let mut has_transparent = false;
+    let mut lookup: std::collections::HashMap<[u8; 3], u8> = std::collections::HashMap::new();
+    let mut palette: Vec<u8> = vec![0, 0, 0];
+    let mut exact = true;
+    'scan: for f in &frames {
+        for px in f.chunks_exact(4) {
+            if px[3] < 128 {
+                has_transparent = true;
+                continue;
+            }
+            let key = [px[0], px[1], px[2]];
+            if !lookup.contains_key(&key) {
+                if lookup.len() >= 255 {
+                    exact = false;
+                    break 'scan;
+                }
+                let idx = (lookup.len() + 1) as u8;
+                lookup.insert(key, idx);
+                palette.extend_from_slice(&key);
+            }
+        }
+    }
+
+    let delay = gif_delay_cs(fps);
+    let mut bytes = Vec::new();
+    {
+        let global: &[u8] = if exact { &palette } else { &[] };
+        let mut enc = gif::Encoder::new(&mut bytes, out_w as u16, out_h as u16, global)
+            .map_err(|e| format!("GIF encoding failed: {}", e))?;
+        enc.set_repeat(gif::Repeat::Infinite)
+            .map_err(|e| format!("GIF encoding failed: {}", e))?;
+        for rgba in &frames {
+            let mut frame = if exact {
+                let indices: Vec<u8> = rgba
+                    .chunks_exact(4)
+                    .map(|px| if px[3] < 128 { 0 } else { lookup[&[px[0], px[1], px[2]]] })
+                    .collect();
+                gif::Frame {
+                    width: out_w as u16,
+                    height: out_h as u16,
+                    buffer: std::borrow::Cow::Owned(indices),
+                    transparent: if has_transparent { Some(0) } else { None },
+                    ..Default::default()
+                }
+            } else {
+                let mut copy = rgba.clone();
+                for px in copy.chunks_exact_mut(4) {
+                    px[3] = if px[3] < 128 { 0 } else { 255 };
+                }
+                gif::Frame::from_rgba_speed(out_w as u16, out_h as u16, &mut copy, 10)
+            };
+            frame.delay = delay;
+            frame.dispose = gif::DisposalMethod::Background;
+            enc.write_frame(&frame).map_err(|e| format!("GIF encoding failed: {}", e))?;
+        }
+    }
+
+    let info = GifInfo {
+        width: out_w,
+        height: out_h,
+        frames: frames.len(),
+        colors: if exact { lookup.len() } else { 256 },
+        exact_colors: exact,
+        delay_cs: delay,
+    };
+    Ok((bytes, info))
+}
+
+pub fn export_stack_turntable_gif_file(
+    doc: &CanvasDocument,
+    frame_idx: usize,
+    angles: u32,
+    start_deg: f32,
+    opts: crate::canvas::StackOptions,
+    scale: u32,
+    fps: u32,
+    path: &Path,
+) -> Result<GifInfo, String> {
+    let (bytes, info) =
+        export_stack_turntable_gif_bytes(doc, frame_idx, angles, start_deg, opts, scale, fps)?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed to create output directory: {}", e))?;
+        }
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("Failed to write turntable GIF: {}", e))?;
+    Ok(info)
+}
