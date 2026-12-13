@@ -1,6 +1,3 @@
-// Embeds the Pivxel icon in pivxel.exe so Explorer and the taskbar show it.
-// Builds made from December 1 to January 6 get the winter (Santa hat) icon;
-// assets/pivxel.ico stays the regular icon for the rest of the year.
 fn main() {
     #[cfg(windows)]
     {
