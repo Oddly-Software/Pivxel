@@ -91,8 +91,9 @@ pub fn show_pixel_snap_modal(ui: &mut PixUi<'_>, modal: &mut PixelSnapModalState
     let can_snap = values.is_ok() && modal.image.is_some();
     if ui.button(Rect::new(left, btn_y, snap_w, 16), "Snap to Pixels", None, true, can_snap, Some("Create a new crisp sprite (Enter)")) || (enter && can_snap) {
         let (w, h, colors) = values.expect("validated above");
-        match (modal.image.as_ref(), build_document(modal.image.as_ref().expect("image"), w, h, colors)) {
-            (Some(_), Ok(doc)) => {
+        if let Some(image) = modal.image.as_ref() {
+            match build_document(image, w, h, colors) {
+                Ok(doc) => {
                 let msg = format!("Snapped {} to {}x{} with a {}-color palette", name, w, h, doc.palette.colors.len());
                 modal.open = false;
                 modal.image = None;
@@ -100,7 +101,8 @@ pub fn show_pixel_snap_modal(ui: &mut PixUi<'_>, modal: &mut PixelSnapModalState
                 close = true;
                 return Some((doc, msg));
             }
-            (_, Err(e)) => modal.status = Some(Err(e)),
+                Err(e) => modal.status = Some(Err(e)),
+            }
         }
     }
     if ui.button(Rect::new(left + snap_w + 6, btn_y, cancel_w, 16), "Cancel", None, false, true, None) { close = true; }
