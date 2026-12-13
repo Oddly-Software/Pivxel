@@ -67,6 +67,7 @@ pub enum MenuAction {
     ReplaceColor,
     ReverseFrames,
     ImportSpriteSheet,
+    PixelArtSnapper,
     TiledOff,
     TiledBoth,
     TiledX,
@@ -233,6 +234,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 ),
                 item("Autocrop", "", Autocrop, e),
                 item("Replace Color...", "", ReplaceColor, e),
+                item("Pixel Art Snapper...", "", PixelArtSnapper, e),
             ],
         ),
         (

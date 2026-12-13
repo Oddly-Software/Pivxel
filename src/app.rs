@@ -21,6 +21,7 @@ use crate::ui::new_sprite::{show_new_sprite_modal, NewSpriteOutcome};
 use crate::mcp::McpHttpServerHandle;
 use crate::ui::canvas_view::{show_canvas_view, CanvasCache};
 use crate::ui::export_modal::show_export_modal;
+use crate::ui::pixel_snap_modal::PixelSnapModalState;
 use crate::ui::layers_panel::show_layers_panel;
 use crate::ui::palette_panel::show_palette_panel;
 use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey, TextEditState};
@@ -131,6 +132,7 @@ pub struct PivxelApp {
     pub transform_modal: crate::ui::transform_modal::TransformModalState,
     pub tag_modal: crate::ui::tag_modal::TagModalState,
     pub replace_color_modal: crate::ui::replace_color_modal::ReplaceColorModalState,
+    pub pixel_snap_modal: PixelSnapModalState,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
@@ -221,6 +223,7 @@ impl PivxelApp {
             transform_modal: Default::default(),
             tag_modal: Default::default(),
             replace_color_modal: Default::default(),
+            pixel_snap_modal: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
             mcp_status,
@@ -952,6 +955,17 @@ impl PivxelApp {
                     }
                 }
             }
+            PixelArtSnapper => {
+                if !self.confirm_discard() {
+                    return;
+                }
+                if let Some(p) = rfd::FileDialog::new().add_filter("PNG image", &["png"]).pick_file() {
+                    self.focused_input = None;
+                    if let Err(e) = self.pixel_snap_modal.open_path(&p) {
+                        self.set_notice(Err(e));
+                    }
+                }
+            }
             TiledOff | TiledBoth | TiledX | TiledY => {
                 let mut g = state.lock().expect("studio state lock");
                 g.tiled = match action {
@@ -994,7 +1008,7 @@ impl PivxelApp {
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.sheet_import.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
@@ -1008,6 +1022,7 @@ impl PivxelApp {
                     self.tag_modal.open = false;
                     self.tag_modal.range_anchor = None;
                     self.replace_color_modal.open = false;
+                    self.pixel_snap_modal.open = false;
                     self.sheet_import.open = false;
                 }
             }
@@ -1224,6 +1239,7 @@ impl PivxelApp {
             || self.transform_modal.open
             || self.tag_modal.open
             || self.replace_color_modal.open
+            || self.pixel_snap_modal.open
             || self.sheet_import.open;
         if modal_open {
             self.menu.open = None;
@@ -1290,6 +1306,7 @@ impl PivxelApp {
         let mut saved_prefs = None;
         let mut tilemap_msg = None;
         let mut imported_sheet = None;
+        let mut snapped_doc = None;
 
         // 2. Chrome, panels / home, modals, menu, tooltip
         {
@@ -1396,6 +1413,7 @@ impl PivxelApp {
                 crate::ui::transform_modal::show_transform_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.transform_modal);
                 crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
                 crate::ui::replace_color_modal::show_replace_color_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.replace_color_modal);
+                snapped_doc = crate::ui::pixel_snap_modal::show_pixel_snap_modal(&mut ui, &mut self.pixel_snap_modal);
                 if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
                     saved_prefs = Some(p);
                 }
@@ -1416,6 +1434,9 @@ impl PivxelApp {
             self.set_notice(Ok(m));
         }
         if let Some((doc, msg)) = imported_sheet {
+            self.install_imported_sheet(doc, msg);
+        }
+        if let Some((doc, msg)) = snapped_doc {
             self.install_imported_sheet(doc, msg);
         }
         if let Some(p) = saved_prefs {
@@ -1472,6 +1493,9 @@ impl PivxelApp {
             self.focused_input = None;
         }
         if !self.replace_color_modal.open && self.focused_input.is_some_and(crate::ui::replace_color_modal::ReplaceColorModalState::owns_input) {
+            self.focused_input = None;
+        }
+        if !self.pixel_snap_modal.open && self.focused_input.is_some_and(crate::ui::pixel_snap_modal::PixelSnapModalState::owns_input) {
             self.focused_input = None;
         }
         if !self.sheet_import.open && self.focused_input.is_some_and(crate::ui::sheet_import_modal::SheetImportModalState::owns_input) {
