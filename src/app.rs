@@ -625,40 +625,60 @@ impl PivxelApp {
     fn save(&mut self, save_as: bool) -> bool {
         let target = match (&self.current_path, save_as) {
             (Some(p), false) if project::is_project_path(p) => Some(p.clone()),
-            _ => {
-                let default_name = self
-                    .current_path
-                    .as_deref()
-                    .and_then(|p| p.file_stem())
-                    .map(|s| format!("{}.{}", s.to_string_lossy(), project::PROJECT_EXT))
-                    .unwrap_or_else(|| format!("sprite.{}", project::PROJECT_EXT));
-                let mut dlg = rfd::FileDialog::new()
-                    .add_filter("Pivxel JSON project (*.pivxel)", &[project::PROJECT_EXT])
-                    .add_filter("Pivxel Binary project (*.pvx)", &[project::BINARY_EXT])
-                    .set_file_name(&default_name);
-                if let Some(dir) = self.current_path.as_deref().and_then(|p| p.parent()) {
-                    dlg = dlg.set_directory(dir);
-                }
-                dlg.save_file().map(|mut p| {
-                    if p.extension().is_none() {
-                        p.set_extension(project::PROJECT_EXT);
-                    }
-                    p
-                })
-            }
+            _ => self.pick_save_path(false),
         };
         let Some(path) = target else { return false };
+        self.write_project_to(&path)
+    }
+
+    /// Ask for a `.pvx` binary project path and save compact binary format.
+    fn save_binary(&mut self) -> bool {
+        let Some(path) = self.pick_save_path(true) else { return false };
+        self.write_project_to(&path)
+    }
+
+    fn pick_save_path(&self, binary_default: bool) -> Option<PathBuf> {
+        let ext = if binary_default { project::BINARY_EXT } else { project::PROJECT_EXT };
+        let default_name = self
+            .current_path
+            .as_deref()
+            .and_then(|p| p.file_stem())
+            .map(|s| format!("{}.{}", s.to_string_lossy(), ext))
+            .unwrap_or_else(|| format!("sprite.{}", ext));
+        let mut dlg = rfd::FileDialog::new();
+        if binary_default {
+            dlg = dlg
+                .add_filter("Pivxel Binary project (*.pvx)", &[project::BINARY_EXT])
+                .add_filter("Pivxel JSON project (*.pivxel)", &[project::PROJECT_EXT]);
+        } else {
+            dlg = dlg
+                .add_filter("Pivxel JSON project (*.pivxel)", &[project::PROJECT_EXT])
+                .add_filter("Pivxel Binary project (*.pvx)", &[project::BINARY_EXT]);
+        }
+        dlg = dlg.set_file_name(&default_name);
+        if let Some(dir) = self.current_path.as_deref().and_then(|p| p.parent()) {
+            dlg = dlg.set_directory(dir);
+        }
+        dlg.save_file().map(|mut p| {
+            if p.extension().is_none() {
+                p.set_extension(ext);
+            }
+            p
+        })
+    }
+
+    fn write_project_to(&mut self, path: &Path) -> bool {
         let res = {
             let g = self.shared_state.lock().expect("studio state lock");
-            project::save_project(&g.doc, &path)
+            project::save_project(&g.doc, path)
         };
         match res {
             Ok(()) => {
-                self.current_path = Some(path.clone());
+                self.current_path = Some(path.to_path_buf());
                 self.mark_saved();
-                self.recent.push(&path);
+                self.recent.push(path);
                 self.recent.save();
-                self.set_notice(Ok(format!("Saved {}", project::display_name(Some(&path)))));
+                self.set_notice(Ok(format!("Saved {}", project::display_name(Some(path)))));
                 true
             }
             Err(e) => {
@@ -744,6 +764,9 @@ impl PivxelApp {
             }
             SaveAs => {
                 self.save(true);
+            }
+            SaveBinary => {
+                self.save_binary();
             }
             Export => {
                 self.export_modal.status = None;
