@@ -1,7 +1,10 @@
+use std::collections::hash_map::RandomState;
 use std::collections::HashMap;
 use std::convert::Infallible;
+use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +30,150 @@ use super::handlers::{handle_jsonrpc_value, handle_raw_json};
 use super::protocol::{JsonRpcResponse, PARSE_ERROR};
 
 const MCP_SESSION_HEADER: &str = "mcp-session-id";
+
+/// Path where the running GUI stores its per-session MCP Bearer token for `port`.
+pub fn token_file_path(port: u16) -> Option<PathBuf> {
+    crate::project::config_dir().map(|d| d.join(format!("mcp-token-{}", port)))
+}
+
+/// Read the current per-session Bearer token for a local Pivxel instance on `port`.
+pub fn read_token_for_port(port: u16) -> Option<String> {
+    let path = token_file_path(port)?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+fn generate_auth_token() -> String {
+    // Mix OS-seeded RandomState instances to produce a 128-bit hex token.
+    let mut out = String::with_capacity(32);
+    for i in 0u64..2 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u64(i);
+        h.write_u32(std::process::id());
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+fn write_token_file(port: u16, token: &str) {
+    if let Some(path) = token_file_path(port) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&path, token);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+fn remove_token_file(port: u16) {
+    if let Some(path) = token_file_path(port) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim();
+    let name = if let Some(rest) = h.strip_prefix('[') {
+        match rest.split_once(']') {
+            Some((v6, after)) if after.is_empty() || after.starts_with(':') => v6,
+            _ => return false,
+        }
+    } else {
+        h.split_once(':').map(|(n, _)| n).unwrap_or(h)
+    };
+    name.eq_ignore_ascii_case("127.0.0.1")
+        || name.eq_ignore_ascii_case("localhost")
+        || name == "::1"
+}
+
+/// Defend the local MCP server against browser CSRF, `no-cors` text/plain
+/// requests, DNS rebinding, and unauthorized local callers.
+fn check_request_security(
+    headers: &HeaderMap,
+    app: &HttpServerState,
+    require_json: bool,
+) -> Result<(), Response> {
+    // 1. Block cross-origin browser requests (browsers always attach Origin).
+    if headers.contains_key(header::ORIGIN) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            "Cross-origin browser requests are not allowed",
+        )
+            .into_response());
+    }
+    if let Some(sfs) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        if !sfs.eq_ignore_ascii_case("none") {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "Browser fetch requests are not allowed",
+            )
+                .into_response());
+        }
+    }
+
+    // 2. Block DNS rebinding: Host must be loopback (127.0.0.1 / localhost / [::1]).
+    if let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
+        if !is_loopback_host(host) {
+            return Err((StatusCode::FORBIDDEN, "Invalid Host header").into_response());
+        }
+    }
+
+    // 3. Require application/json on POSTs (blocks no-cors text/plain requests).
+    if require_json {
+        let is_json = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|ct| {
+                let media = ct.split(';').next().unwrap_or("").trim();
+                media.eq_ignore_ascii_case("application/json")
+            })
+            .unwrap_or(false);
+        if !is_json {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Content-Type must be application/json",
+            )
+                .into_response());
+        }
+    }
+
+    // 4. Require per-session Bearer token (auto-read by `pivxel --mcp-bridge`).
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .unwrap_or("");
+    if !constant_time_eq(provided.as_bytes(), app.auth_token.as_bytes()) {
+        return Err((
+            StatusCode::UNAUTHORIZED,
+            "Missing or invalid MCP Bearer token",
+        )
+            .into_response());
+    }
+
+    Ok(())
+}
 
 type SseSender = mpsc::UnboundedSender<Result<Event, Infallible>>;
 type SseSessions = Arc<Mutex<HashMap<String, SseSender>>>;
@@ -77,12 +224,14 @@ pub fn run_stdio_server(state: SharedStudioState) -> Result<(), String> {
 
 pub struct McpHttpServerHandle {
     pub port: u16,
+    pub auth_token: String,
     shutdown_tx: Option<oneshot::Sender<()>>,
     thread_handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl McpHttpServerHandle {
     pub fn shutdown(&mut self) {
+        remove_token_file(self.port);
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -103,6 +252,7 @@ struct HttpServerState {
     studio: SharedStudioState,
     repaint: RepaintCallback,
     port: u16,
+    auth_token: Arc<String>,
     sse_sessions: SseSessions,
     next_session_id: Arc<AtomicU64>,
 }
@@ -166,10 +316,14 @@ pub fn start_http_server(
             .map_err(|e| format!("Failed registering TcpListener with Tokio: {}", e))?
     };
 
+    let auth_token = generate_auth_token();
+    write_token_file(port, &auth_token);
+
     let app_state = HttpServerState {
         studio: state,
         repaint,
         port,
+        auth_token: Arc::new(auth_token.clone()),
         sse_sessions: Arc::new(Mutex::new(HashMap::new())),
         next_session_id: Arc::new(AtomicU64::new(1)),
     };
@@ -208,6 +362,7 @@ pub fn start_http_server(
 
     Ok(McpHttpServerHandle {
         port,
+        auth_token,
         shutdown_tx: Some(shutdown_tx),
         thread_handle: Some(thread_handle),
     })
@@ -243,6 +398,9 @@ async fn post_mcp_handler(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = check_request_security(&headers, &app, true) {
+        return resp;
+    }
     let session_id = resolve_session_id(&headers, &app);
 
     let parsed: Value = match serde_json::from_slice(&body) {
@@ -268,6 +426,9 @@ async fn post_mcp_handler(
 }
 
 async fn get_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_request_security(&headers, &app, false) {
+        return resp;
+    }
     let session_id = resolve_session_id(&headers, &app);
     let (tx, rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
     let stream = SseSessionStream {
@@ -289,7 +450,10 @@ async fn get_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap)
     with_session_header(resp, &session_id)
 }
 
-async fn delete_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> StatusCode {
+async fn delete_mcp_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_request_security(&headers, &app, false) {
+        return resp;
+    }
     if let Some(sid) = headers
         .get(MCP_SESSION_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -298,10 +462,13 @@ async fn delete_mcp_handler(State(app): State<HttpServerState>, headers: HeaderM
             guard.remove(sid.trim());
         }
     }
-    StatusCode::NO_CONTENT
+    StatusCode::NO_CONTENT.into_response()
 }
 
-async fn get_sse_handler(State(app): State<HttpServerState>) -> Response {
+async fn get_sse_handler(State(app): State<HttpServerState>, headers: HeaderMap) -> Response {
+    if let Err(resp) = check_request_security(&headers, &app, false) {
+        return resp;
+    }
     let session_id = app.allocate_session_id();
     let (tx, rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
 
@@ -340,9 +507,13 @@ struct MessageQuery {
 
 async fn post_message_handler(
     State(app): State<HttpServerState>,
+    headers: HeaderMap,
     Query(query): Query<MessageQuery>,
     body: Bytes,
 ) -> Response {
+    if let Err(resp) = check_request_security(&headers, &app, true) {
+        return resp;
+    }
     let parsed_or_err = serde_json::from_slice::<Value>(&body).map_err(|e| {
         serde_json::to_value(JsonRpcResponse::error(
             Value::Null,
@@ -447,7 +618,38 @@ mod tests {
         assert_ne!(handle.port, 0);
 
         let base = format!("http://127.0.0.1:{}", handle.port);
+        let auth = format!("Bearer {}", handle.auth_token);
         let agent = ureq::Agent::new();
+
+        // Security checks: reject missing auth, browser Origin, bad Host, and text/plain POST.
+        let unauth = agent
+            .post(&format!("{}/mcp", base))
+            .set("Content-Type", "application/json")
+            .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(matches!(unauth, Err(ureq::Error::Status(401, _))));
+
+        let csrf = agent
+            .post(&format!("{}/mcp", base))
+            .set("Content-Type", "application/json")
+            .set("Authorization", &auth)
+            .set("Origin", "https://evil.example")
+            .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(matches!(csrf, Err(ureq::Error::Status(403, _))));
+
+        let rebind = agent
+            .post(&format!("{}/mcp", base))
+            .set("Content-Type", "application/json")
+            .set("Authorization", &auth)
+            .set("Host", "evil.example")
+            .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(matches!(rebind, Err(ureq::Error::Status(403, _))));
+
+        let plain = agent
+            .post(&format!("{}/mcp", base))
+            .set("Content-Type", "text/plain")
+            .set("Authorization", &auth)
+            .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(matches!(plain, Err(ureq::Error::Status(415, _))));
 
         // GET /health
         let health: Value = agent
@@ -463,6 +665,7 @@ mod tests {
         let notif_resp = agent
             .post(&format!("{}/mcp", base))
             .set("Content-Type", "application/json")
+            .set("Authorization", &auth)
             .send_string(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .unwrap();
         assert_eq!(notif_resp.status(), 202);
@@ -472,6 +675,7 @@ mod tests {
         let init_resp: Value = agent
             .post(&format!("{}/mcp", base))
             .set("Content-Type", "application/json")
+            .set("Authorization", &auth)
             .set("Mcp-Session-Id", &sid)
             .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"#)
             .unwrap()
@@ -480,7 +684,11 @@ mod tests {
         assert_eq!(init_resp["result"]["protocolVersion"], "2024-11-05");
 
         // Legacy GET /sse -> endpoint event + POST /message -> SSE message event
-        let sse_resp = agent.get(&format!("{}/sse", base)).call().unwrap();
+        let sse_resp = agent
+            .get(&format!("{}/sse", base))
+            .set("Authorization", &auth)
+            .call()
+            .unwrap();
         assert_eq!(sse_resp.status(), 200);
         let mut reader = BufReader::new(sse_resp.into_reader());
         let mut line = String::new();
@@ -503,6 +711,7 @@ mod tests {
         let msg_post = agent
             .post(&format!("{}{}", base, endpoint_path))
             .set("Content-Type", "application/json")
+            .set("Authorization", &auth)
             .send_string(r#"{"jsonrpc":"2.0","id":77,"method":"ping"}"#)
             .unwrap();
         assert_eq!(msg_post.status(), 202);
@@ -529,12 +738,14 @@ mod tests {
         let missing = agent
             .post(&format!("{}/message?sessionId=does-not-exist", base))
             .set("Content-Type", "application/json")
+            .set("Authorization", &auth)
             .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
         assert!(matches!(missing, Err(ureq::Error::Status(404, _))));
 
         // DELETE /mcp -> 204
         let del = agent
             .delete(&format!("{}/mcp", base))
+            .set("Authorization", &auth)
             .set("Mcp-Session-Id", &sid)
             .call()
             .unwrap();

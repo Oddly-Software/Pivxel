@@ -51,6 +51,15 @@ pub(super) fn definitions() -> Vec<Value> {
                 "fps": { "type": "integer", "minimum": 1, "maximum": 60, "description": "Playback FPS (GIF format only; default: project FPS)" }
             }, "required": ["path"] }
         }),
+        json!({
+            "name": "remap_palette",
+            "description": "Snap non-transparent pixels to the closest colors in the active palette, with optional 4x4 ordered Bayer dithering. One undo step.",
+            "inputSchema": { "type": "object", "properties": {
+                "dither": { "type": "boolean", "default": true, "description": "Apply 4x4 ordered Bayer dithering" },
+                "all_layers": { "type": "boolean", "default": true, "description": "Apply to all unlocked pixel layers (false = active layer only)" },
+                "all_frames": { "type": "boolean", "default": false, "description": "Apply across all frames (false = active frame only)" }
+            }, "required": [] }
+        }),
     ]
 }
 
@@ -59,6 +68,7 @@ pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStud
         "set_layer_blend" => set_layer_blend(args, state),
         "set_tiled_mode" => set_tiled_mode(args, state),
         "export_stack" => export_stack(args, state),
+        "remap_palette" => remap_palette(args, state),
         _ => return None,
     })
 }
@@ -214,6 +224,32 @@ fn export_stack(args: &Map<String, Value>, state: &SharedStudioState) -> ToolRes
             }
             Err(e) => Ok((tool_err(e), false)),
         }
+    }
+}
+
+fn remap_palette(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let dither = opt_bool(args, "dither", true)?;
+    let all_layers = opt_bool(args, "all_layers", true)?;
+    let all_frames = opt_bool(args, "all_frames", false)?;
+    let mut g = lock(state)?;
+    let snap = g.doc.clone();
+    match crate::canvas::draw::remap_to_palette(&mut g.doc, dither, all_layers, all_frames) {
+        Ok(changed) => {
+            if changed > 0 {
+                g.history.push(snap);
+                g.revision += 1;
+            }
+            g.last_mcp_tool = Some("remap_palette".to_string());
+            let out = json!({
+                "changed": changed,
+                "dither": dither,
+                "all_layers": all_layers,
+                "all_frames": all_frames,
+                "palette_colors": g.doc.palette.colors.len(),
+            });
+            Ok((tool_ok(out.to_string()), changed > 0))
+        }
+        Err(e) => Ok((tool_err(e), false)),
     }
 }
 

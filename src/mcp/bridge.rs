@@ -3,6 +3,19 @@ use std::io::{BufRead, Write};
 use serde_json::Value;
 
 use super::protocol::{extract_request_id, JsonRpcResponse, SERVER_ERROR};
+use super::server::read_token_for_port;
+
+/// Extract the TCP port from a local MCP URL like `http://127.0.0.1:3847/mcp`.
+fn parse_port_from_url(url: &str) -> Option<u16> {
+    let after_scheme = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = after_scheme.split('/').next().unwrap_or("");
+    let port_str = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once("]:").map(|(_, p)| p)
+    } else {
+        authority.rsplit_once(':').map(|(_, p)| p)
+    }?;
+    port_str.parse::<u16>().ok()
+}
 
 fn write_json_line<W: Write>(writer: &mut W, payload: &str) -> Result<(), String> {
     writer
@@ -56,6 +69,8 @@ pub fn run_bridge_loop<R: BufRead, W: Write>(
     target_url: &str,
 ) -> Result<(), String> {
     let agent = ureq::Agent::new();
+    let target_port = parse_port_from_url(target_url);
+    let mut auth_token: Option<String> = target_port.and_then(read_token_for_port);
     let mut session_id: Option<String> = None;
     let mut line = String::new();
 
@@ -75,16 +90,37 @@ pub fn run_bridge_loop<R: BufRead, W: Write>(
 
         let request_id = extract_request_id(trimmed);
 
-        let mut req = agent
-            .post(target_url)
-            .set("Content-Type", "application/json")
-            .set("Accept", "application/json, text/event-stream");
-
-        if let Some(sid) = session_id.as_deref() {
-            req = req.set("Mcp-Session-Id", sid);
+        if auth_token.is_none() {
+            auth_token = target_port.and_then(read_token_for_port);
         }
 
-        match req.send_string(trimmed) {
+        let send_once = |token: Option<&str>, sid: Option<&str>| {
+            let mut req = agent
+                .post(target_url)
+                .set("Content-Type", "application/json")
+                .set("Accept", "application/json, text/event-stream");
+            if let Some(t) = token {
+                req = req.set("Authorization", &format!("Bearer {}", t));
+            }
+            if let Some(s) = sid {
+                req = req.set("Mcp-Session-Id", s);
+            }
+            req.send_string(trimmed)
+        };
+
+        let mut result = send_once(auth_token.as_deref(), session_id.as_deref());
+        // If Pivxel was restarted, re-read the fresh session token and retry once.
+        if matches!(&result, Err(ureq::Error::Status(401, _))) {
+            if let Some(fresh) = target_port.and_then(read_token_for_port) {
+                if auth_token.as_deref() != Some(fresh.as_str()) {
+                    auth_token = Some(fresh);
+                    session_id = None;
+                    result = send_once(auth_token.as_deref(), None);
+                }
+            }
+        }
+
+        match result {
             Ok(resp) => {
                 if let Some(sid) = resp.header("Mcp-Session-Id") {
                     let s = sid.trim();

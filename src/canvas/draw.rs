@@ -462,6 +462,99 @@ pub fn shade(doc: &mut CanvasDocument, opts: &ShadeOptions) -> ShadeReport {
     report
 }
 
+const BAYER4: [[f32; 4]; 4] = [
+    [0.0 / 16.0, 8.0 / 16.0, 2.0 / 16.0, 10.0 / 16.0],
+    [12.0 / 16.0, 4.0 / 16.0, 14.0 / 16.0, 6.0 / 16.0],
+    [3.0 / 16.0, 11.0 / 16.0, 1.0 / 16.0, 9.0 / 16.0],
+    [15.0 / 16.0, 7.0 / 16.0, 13.0 / 16.0, 5.0 / 16.0],
+];
+
+fn nearest_palette_color(r: f32, g: f32, b: f32, palette: &[RgbaColor]) -> RgbaColor {
+    let mut best = palette[0];
+    let mut best_dist = f32::MAX;
+    for &p in palette {
+        let dr = r - p.r as f32;
+        let dg = g - p.g as f32;
+        let db = b - p.b as f32;
+        // Perceptually weighted RGB distance (green > red > blue).
+        let dist = 2.0 * dr * dr + 4.0 * dg * dg + 3.0 * db * db;
+        if dist < best_dist {
+            best_dist = dist;
+            best = p;
+        }
+    }
+    best
+}
+
+/// Remap non-transparent pixels to the closest color in `doc.palette.colors`,
+/// with optional 4x4 ordered Bayer dithering. Skips locked and tilemap layers.
+pub fn remap_to_palette(
+    doc: &mut CanvasDocument,
+    dither: bool,
+    all_layers: bool,
+    all_frames: bool,
+) -> Result<u32, String> {
+    let opaque_pal: Vec<RgbaColor> = doc
+        .palette
+        .colors
+        .iter()
+        .copied()
+        .filter(|c| c.a > 0)
+        .collect();
+    if opaque_pal.is_empty() {
+        return Err("Palette has no opaque colors".to_string());
+    }
+
+    let w = doc.width as usize;
+    let h = doc.height as usize;
+    let frames: Vec<usize> = if all_frames {
+        (0..doc.frames.len()).collect()
+    } else {
+        vec![doc.active_frame]
+    };
+    let layer_count = doc.frames[0].layers.len();
+    let layers: Vec<usize> = if all_layers {
+        (0..layer_count).collect()
+    } else {
+        vec![doc.active_layer]
+    };
+
+    let mut changed = 0u32;
+    let spread = 32.0f32;
+    for fi in frames {
+        for &li in &layers {
+            let layer = &mut doc.frames[fi].layers[li];
+            if layer.locked || layer.tiles.is_some() {
+                continue;
+            }
+            for y in 0..h {
+                let row = y * w;
+                for x in 0..w {
+                    let c = layer.pixels[row + x];
+                    if c.a == 0 {
+                        continue;
+                    }
+                    let bias = if dither {
+                        (BAYER4[y & 3][x & 3] - 0.5) * spread
+                    } else {
+                        0.0
+                    };
+                    let r = (c.r as f32 + bias).clamp(0.0, 255.0);
+                    let g = (c.g as f32 + bias).clamp(0.0, 255.0);
+                    let b = (c.b as f32 + bias).clamp(0.0, 255.0);
+                    let mapped = nearest_palette_color(r, g, b, &opaque_pal);
+                    let next = RgbaColor::new(mapped.r, mapped.g, mapped.b, c.a);
+                    if next != c {
+                        layer.pixels[row + x] = next;
+                        changed += 1;
+                    }
+                }
+            }
+        }
+    }
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

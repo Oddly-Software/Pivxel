@@ -23,6 +23,12 @@ use crate::ui::canvas_view::{show_canvas_view, CanvasCache};
 use crate::ui::export_modal::show_export_modal;
 use crate::ui::pixel_snap_modal::PixelSnapModalState;
 use crate::ui::stack_preview::{show_stack_preview, StackPreviewState};
+use crate::ui::mini_preview::{show_mini_preview, MiniPreviewState};
+use crate::ui::effects_modal::{
+    show_outline_modal, show_remap_palette_modal, show_shade_modal, OutlineModalState,
+    RemapPaletteModalState, ShadeModalState,
+};
+use crate::ui::hotkeys_modal::{show_hotkeys_modal, HotkeysModalState};
 use crate::ui::layers_panel::show_layers_panel;
 use crate::ui::palette_panel::show_palette_panel;
 use crate::ui::pixui::{InputState, PixUi, PixelBuffer, Rect, SimpleKey, TextEditState};
@@ -135,6 +141,12 @@ pub struct PivxelApp {
     pub replace_color_modal: crate::ui::replace_color_modal::ReplaceColorModalState,
     pub pixel_snap_modal: PixelSnapModalState,
     pub stack_preview: StackPreviewState,
+    pub mini_preview: MiniPreviewState,
+    pub outline_modal: OutlineModalState,
+    pub shade_modal: ShadeModalState,
+    pub remap_modal: RemapPaletteModalState,
+    pub hotkeys_modal: HotkeysModalState,
+    pub audio: crate::audio::TimelineAudio,
     pub tile_dialogs: crate::ui::tilemap_ui::TileDialogs,
     tileset_panel: crate::ui::tilemap_ui::TilesetPanelState,
     pub mcp_status: McpStatus,
@@ -227,6 +239,12 @@ impl PivxelApp {
             replace_color_modal: Default::default(),
             pixel_snap_modal: Default::default(),
             stack_preview: Default::default(),
+            mini_preview: Default::default(),
+            outline_modal: Default::default(),
+            shade_modal: Default::default(),
+            remap_modal: Default::default(),
+            hotkeys_modal: Default::default(),
+            audio: Default::default(),
             tile_dialogs: Default::default(),
             tileset_panel: Default::default(),
             mcp_status,
@@ -475,6 +493,8 @@ impl PivxelApp {
             tiled: g.tiled,
             tiled_dim: g.tiled_dim,
             stack_preview: self.stack_preview.open,
+            mini_preview: self.mini_preview.open,
+            has_audio: self.audio.has_track(),
         }
     }
 
@@ -1036,6 +1056,90 @@ impl PivxelApp {
             ToggleStackPreview => {
                 self.stack_preview.toggle();
             }
+            ToggleMiniPreview => {
+                self.mini_preview.toggle();
+            }
+            Outline => {
+                let primary = state.lock().expect("studio state lock").primary_color;
+                self.outline_modal.open_with(primary);
+            }
+            AutoShade => {
+                self.shade_modal.open_fresh();
+            }
+            RemapPalette => {
+                self.remap_modal.open_fresh();
+            }
+            ToolHotkeys => {
+                self.hotkeys_modal.open_with(&self.prefs.tool_hotkeys);
+            }
+            LoadAudio => {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Audio files", &["wav", "mp3", "ogg", "flac"])
+                    .pick_file()
+                {
+                    let res = self.audio.load_file(&p);
+                    self.set_notice(res);
+                }
+            }
+            FitFramesToAudio => {
+                if let Some(track) = &self.audio.track {
+                    const MAX_FIT_FRAMES: usize = 1000;
+                    let dur = track.duration_secs;
+                    let mut g = state.lock().expect("studio state lock");
+                    let fps = g.doc.fps.max(1);
+                    let raw_target = (dur * fps as f64).ceil().max(1.0) as usize;
+                    let capped = !self.prefs.unlimited_audio_frames && raw_target > MAX_FIT_FRAMES;
+                    let target = if self.prefs.unlimited_audio_frames {
+                        raw_target
+                    } else {
+                        raw_target.min(MAX_FIT_FRAMES)
+                    };
+                    let cur = g.doc.frames.len();
+                    if target != cur {
+                        let snap = g.doc.clone();
+                        if target > cur {
+                            let w = g.doc.width;
+                            let h = g.doc.height;
+                            let template_layers: Vec<_> = g.doc.frames[0]
+                                .layers
+                                .iter()
+                                .map(|l| crate::canvas::Layer {
+                                    name: l.name.clone(),
+                                    visible: l.visible,
+                                    pixels: vec![crate::canvas::RgbaColor::TRANSPARENT; (w as usize) * (h as usize)],
+                                    opacity: l.opacity,
+                                    locked: l.locked,
+                                    blend: l.blend,
+                                    tiles: l.tiles.as_ref().map(|t| crate::canvas::tilemap::TileGrid::new(t.cols, t.rows)),
+                                })
+                                .collect();
+                            for _ in cur..target {
+                                g.doc.frames.push(crate::canvas::Frame {
+                                    layers: template_layers.clone(),
+                                    duration_ms: None,
+                                });
+                            }
+                        } else {
+                            g.doc.frames.truncate(target);
+                            g.doc.active_frame = g.doc.active_frame.min(target - 1);
+                            g.doc.normalize_tags();
+                        }
+                        g.history.push(snap);
+                        g.revision += 1;
+                    }
+                    drop(g);
+                    let msg = if capped {
+                        format!("Fitted {} frames to audio (capped at {})", target, MAX_FIT_FRAMES)
+                    } else {
+                        format!("Fitted {} frames to audio ({:.1}s @ {}fps)", target, dur, fps)
+                    };
+                    self.set_notice(Ok(msg));
+                }
+            }
+            ClearAudio => {
+                self.audio.clear();
+                self.set_notice(Ok("Cleared timeline audio".to_string()));
+            }
             ModCommand(i) => {
                 self.tool_ctrl.abort_stroke();
                 self.canvas_cache.clear_interaction();
@@ -1065,10 +1169,12 @@ impl PivxelApp {
     }
 
     fn handle_shortcuts(&mut self) {
-        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open {
+        if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.hotkeys_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
                     self.focused_input = None;
+                } else if self.hotkeys_modal.open && self.hotkeys_modal.listening.is_some() {
+                    // Let hotkeys modal consume Esc to cancel key capture without closing.
                 } else {
                     self.new_canvas_modal.open = false;
                     self.export_modal.open = false;
@@ -1081,6 +1187,10 @@ impl PivxelApp {
                     self.replace_color_modal.open = false;
                     self.pixel_snap_modal.open = false;
                     self.sheet_import.open = false;
+                    self.outline_modal.open = false;
+                    self.shade_modal.open = false;
+                    self.remap_modal.open = false;
+                    self.hotkeys_modal.open = false;
                 }
             }
             return;
@@ -1163,23 +1273,7 @@ impl PivxelApp {
                     if lower == 'k' {
                         self.perform_menu(MenuAction::ToggleIso);
                     }
-                    let next_tool = match lower {
-                        'b' => Some(ToolKind::Pencil),
-                        'e' => Some(ToolKind::Eraser),
-                        'i' => Some(ToolKind::Eyedropper),
-                        'g' => Some(ToolKind::BucketFill),
-                        'l' => Some(ToolKind::Line),
-                        'u' => Some(ToolKind::Rect),
-                        'o' => Some(ToolKind::Ellipse),
-                        'm' => Some(ToolKind::Select),
-                        'v' => Some(ToolKind::Move),
-                        'd' => Some(ToolKind::Shade),
-                        'w' => Some(ToolKind::MagicWand),
-                        'q' => Some(ToolKind::Lasso),
-                        _ => None,
-                    };
-                    // Shift+G: Gradient (plain G stays the bucket).
-                    let next_tool = if shift && lower == 'g' { Some(ToolKind::Gradient) } else { next_tool };
+                    let next_tool = self.prefs.tool_hotkeys.tool_for(lower, shift);
                     if let Some(tool) = next_tool {
                         if tool != self.active_tool {
                             if self.tool_ctrl.is_stroke_active() {
@@ -1297,7 +1391,11 @@ impl PivxelApp {
             || self.tag_modal.open
             || self.replace_color_modal.open
             || self.pixel_snap_modal.open
-            || self.sheet_import.open;
+            || self.sheet_import.open
+            || self.outline_modal.open
+            || self.shade_modal.open
+            || self.remap_modal.open
+            || self.hotkeys_modal.open;
         if modal_open {
             self.menu.open = None;
         }
@@ -1305,9 +1403,12 @@ impl PivxelApp {
         let blocked = modal_open || self.menu.is_open();
         let editor = self.view == View::Editor;
         let stack_blocks = editor
-            && self
+            && (self
                 .stack_preview
-                .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y);
+                .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y)
+                || self
+                    .mini_preview
+                    .blocks_canvas(canvas_rect, self.input.mouse_x, self.input.mouse_y));
 
         // 1. Canvas viewport
         if editor {
@@ -1369,6 +1470,8 @@ impl PivxelApp {
         let mut tilemap_msg = None;
         let mut imported_sheet = None;
         let mut snapped_doc = None;
+        let mut effect_notice: Option<Result<String, String>> = None;
+        let mut saved_hotkeys: Option<crate::prefs::ToolHotkeys> = None;
 
         // 2. Chrome, panels / home, modals, menu, tooltip
         {
@@ -1385,7 +1488,12 @@ impl PivxelApp {
             };
 
             if editor {
-                crate::ui::toolbar::show_tool_column(&mut ui, tools_rect, &mut self.active_tool);
+                crate::ui::toolbar::show_tool_column(
+                    &mut ui,
+                    tools_rect,
+                    &mut self.active_tool,
+                    &self.prefs.tool_hotkeys,
+                );
                 palette_action = show_palette_panel(&mut ui, palette_rect, &self.shared_state, &mut self.palette_scroll);
                 if color_h > 0 {
                     show_color_panel(&mut ui, color_rect, &self.shared_state, &mut self.color_wheel);
@@ -1435,8 +1543,10 @@ impl PivxelApp {
                     &mut self.playback,
                     &mut self.timeline_scroll,
                     &mut self.tag_modal,
+                    &mut self.audio,
                 );
                 show_stack_preview(&mut ui, canvas_rect, &self.shared_state, &mut self.stack_preview);
+                show_mini_preview(&mut ui, canvas_rect, &self.shared_state, &mut self.mini_preview);
                 show_status_bar(
                     &mut ui,
                     status_rect,
@@ -1477,6 +1587,18 @@ impl PivxelApp {
                 crate::ui::tag_modal::show_tag_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.tag_modal);
                 crate::ui::replace_color_modal::show_replace_color_modal(&mut ui, &self.shared_state, &mut self.tool_ctrl, &mut self.replace_color_modal);
                 snapped_doc = crate::ui::pixel_snap_modal::show_pixel_snap_modal(&mut ui, &mut self.pixel_snap_modal);
+                if let Some(res) = show_outline_modal(&mut ui, &self.shared_state, &mut self.outline_modal) {
+                    effect_notice = Some(res);
+                }
+                if let Some(res) = show_shade_modal(&mut ui, &self.shared_state, &mut self.shade_modal) {
+                    effect_notice = Some(res);
+                }
+                if let Some(res) = show_remap_palette_modal(&mut ui, &self.shared_state, &mut self.remap_modal) {
+                    effect_notice = Some(res);
+                }
+                if let Some(hk) = show_hotkeys_modal(&mut ui, &mut self.hotkeys_modal) {
+                    saved_hotkeys = Some(hk);
+                }
                 if let Some(p) = crate::ui::preferences::show_preferences_modal(&mut ui, &mut self.prefs_modal) {
                     saved_prefs = Some(p);
                 }
@@ -1501,6 +1623,16 @@ impl PivxelApp {
         }
         if let Some((doc, msg)) = snapped_doc {
             self.install_imported_sheet(doc, msg);
+        }
+        if let Some(res) = effect_notice {
+            self.set_notice(res);
+        }
+        if let Some(hk) = saved_hotkeys {
+            self.prefs.tool_hotkeys = hk;
+            if self.persist_prefs {
+                self.prefs.save();
+            }
+            self.set_notice(Ok("Tool hotkeys saved".into()));
         }
         if let Some(p) = saved_prefs {
             self.prefs = p;
@@ -1616,6 +1748,16 @@ impl PivxelApp {
         self.handle_shortcuts();
         let next_anim = advance_playback(&self.shared_state, &mut self.playback);
         let next_spin = self.stack_preview.advance_spin();
+        let next_mini = self.mini_preview.advance_playback(&self.shared_state);
+        if self.audio.has_track() {
+            let (active_frame, frame_start_secs) = {
+                let g = self.shared_state.lock().expect("studio state lock");
+                let af = g.doc.active_frame;
+                let ms: u64 = (0..af).map(|i| g.doc.frame_duration_ms(i) as u64).sum();
+                (af, ms as f64 / 1000.0)
+            };
+            self.audio.sync(self.playback.playing, active_frame, frame_start_secs);
+        }
 
         let (before_panels, after_panels) = self.render_ui_pass();
         if after_panels != before_panels {
@@ -1642,14 +1784,19 @@ impl PivxelApp {
         self.input.end_frame();
         self.input.begin_frame();
 
+        let mut soonest = match (next_spin, next_mini) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if self.playback.playing {
             let anim = next_anim.or_else(|| advance_playback(&self.shared_state, &mut self.playback));
-            match (anim, next_spin) {
+            soonest = match (anim, soonest) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
-            }
-        } else if let Some(spin) = next_spin {
-            Some(spin)
+            };
+        }
+        if let Some(wait) = soonest {
+            Some(wait)
         } else if self.focused_input.is_some() {
             Some(Duration::from_millis(250))
         } else if self.view == View::Editor
