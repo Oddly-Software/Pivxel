@@ -1,0 +1,383 @@
+{
+  "frames": [
+    {
+      "angle": 0.0,
+      "duration": 125,
+      "filename": "angle_000",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 22.5,
+      "duration": 125,
+      "filename": "angle_023",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 184,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 45.0,
+      "duration": 125,
+      "filename": "angle_045",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 368,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 67.5,
+      "duration": 125,
+      "filename": "angle_068",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 552,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 90.0,
+      "duration": 125,
+      "filename": "angle_090",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 736,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 112.5,
+      "duration": 125,
+      "filename": "angle_113",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 920,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 135.0,
+      "duration": 125,
+      "filename": "angle_135",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 1104,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 157.5,
+      "duration": 125,
+      "filename": "angle_158",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 1288,
+        "y": 0
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 180.0,
+      "duration": 125,
+      "filename": "angle_180",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 202.5,
+      "duration": 125,
+      "filename": "angle_203",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 184,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 225.0,
+      "duration": 125,
+      "filename": "angle_225",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 368,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 247.5,
+      "duration": 125,
+      "filename": "angle_248",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 552,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 270.0,
+      "duration": 125,
+      "filename": "angle_270",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 736,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 292.5,
+      "duration": 125,
+      "filename": "angle_293",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 920,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 315.0,
+      "duration": 125,
+      "filename": "angle_315",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 1104,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    },
+    {
+      "angle": 337.5,
+      "duration": 125,
+      "filename": "angle_338",
+      "frame": {
+        "h": 252,
+        "w": 184,
+        "x": 1288,
+        "y": 252
+      },
+      "rotated": false,
+      "sourceSize": {
+        "h": 252,
+        "w": 184
+      },
+      "spriteSourceSize": {
+        "h": 252,
+        "w": 184,
+        "x": 0,
+        "y": 0
+      },
+      "trimmed": false
+    }
+  ],
+  "meta": {
+    "app": "Pivxel",
+    "format": "RGBA8888",
+    "image": "cottage_25d_sheet.png",
+    "scale": "1",
+    "size": {
+      "h": 504,
+      "w": 1472
+    },
+    "version": "0.6.0"
+  }
+}

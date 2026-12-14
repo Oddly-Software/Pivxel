@@ -13,6 +13,8 @@ pub struct PreferencesModalState {
     pub draft: Preferences,
     pub port_input: String,
     pub status: Option<Result<String, String>>,
+    /// Warning popup shown before enabling `unlimited_audio_frames`.
+    pub confirm_unlimited: bool,
 }
 
 impl PreferencesModalState {
@@ -20,6 +22,7 @@ impl PreferencesModalState {
         self.draft = current.clone();
         self.port_input = current.mcp_port.to_string();
         self.status = None;
+        self.confirm_unlimited = false;
         self.open = true;
     }
 }
@@ -70,13 +73,13 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     if !modal.open {
         return None;
     }
-    ui.modal_blocking = false;
+    ui.modal_blocking = modal.confirm_unlimited;
     ui.draw_dim_overlay();
 
     let fb_w = ui.buf.width as i32;
     let fb_h = ui.buf.height as i32;
     let mw = 336;
-    let mh = 16 + 6 + 5 * (GLYPH_H + 9) + 11 * ROW_STEP + 14 + 26;
+    let mh = 16 + 6 + 5 * (GLYPH_H + 9) + 12 * ROW_STEP + 14 + 26;
     let win = Rect::new((fb_w - mw) / 2, ((fb_h - mh) / 2).max(2), mw, mh);
     ui.panel(win);
     let title_r = Rect::new(win.x + 2, win.y + 2, win.w - 4, 16);
@@ -185,6 +188,19 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     if let Some(i) = choice_row(ui, left, y, "Autosave", &[("Off", tip), ("1 min", tip), ("5 min", tip), ("10 min", tip)], cur) {
         d.autosave_minutes = mins[i];
     }
+    y += ROW_STEP;
+    let mut unlim_ui = d.unlimited_audio_frames;
+    if ui.checkbox(
+        Rect::new(left + 4, y, inner_w - 4, ROW_H),
+        &mut unlim_ui,
+        "No frame cap for Fit Frames to Audio",
+    ) {
+        if unlim_ui && !d.unlimited_audio_frames {
+            modal.confirm_unlimited = true;
+        } else {
+            d.unlimited_audio_frames = false;
+        }
+    }
     y += ROW_STEP + 2;
 
     if let Some(s) = &modal.status {
@@ -202,6 +218,38 @@ pub fn show_preferences_modal(ui: &mut PixUi<'_>, modal: &mut PreferencesModalSt
     let save = ui.button(Rect::new(win.right() - 8 - bw * 2 - 6, btn_y, bw, 16), "Save", None, true, true, None)
         || (ui.input.key_pressed(SimpleKey::Enter) && ui.focused_input.map_or(true, |f| f.starts_with("pref_")));
     let cancel = ui.button(Rect::new(win.right() - 8 - bw, btn_y, bw, 16), "Cancel", None, false, true, None);
+
+    // Warning confirmation window when enabling unlimited audio frames.
+    if modal.confirm_unlimited {
+        ui.modal_blocking = false;
+        ui.draw_dim_overlay();
+        let ww = 256;
+        let wh = 96;
+        let wrect = Rect::new((fb_w - ww) / 2, (fb_h - wh) / 2, ww, wh);
+        ui.panel(wrect);
+        let wt = Rect::new(wrect.x + 2, wrect.y + 2, wrect.w - 4, 16);
+        ui.titlebar(wt, "WARNING");
+        let th = ui.theme();
+        let wx = wrect.x + 10;
+        let mut wy = wt.bottom() + 8;
+        ui.buf.draw_text(wx, wy, "Disable the 1,000-frame audio cap?", th.status_warn);
+        wy += GLYPH_H + 5;
+        ui.buf.draw_text(wx, wy, "Long audio tracks can create thousands", th.text);
+        wy += GLYPH_H + 3;
+        ui.buf.draw_text(wx, wy, "of frames and use a lot of RAM.", th.text);
+        let wby = wrect.bottom() - 22;
+        if ui.button(Rect::new(wx, wby, 96, 16), "Enable Anyway", None, true, true, None) {
+            modal.draft.unlimited_audio_frames = true;
+            modal.confirm_unlimited = false;
+        }
+        if ui.button(Rect::new(wx + 102, wby, 60, 16), "Cancel", None, false, true, None)
+            || ui.input.key_pressed(SimpleKey::Escape)
+        {
+            modal.confirm_unlimited = false;
+        }
+        return None;
+    }
+
     if cancel {
         *ui.focused_input = None;
         modal.open = false;

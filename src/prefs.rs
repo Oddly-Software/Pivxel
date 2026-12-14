@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::canvas::RgbaColor;
+use crate::canvas::{RgbaColor, ToolKind};
 use crate::mcp::DEFAULT_MCP_PORT;
 use crate::project::config_dir;
 
@@ -63,6 +63,161 @@ impl ThemeKind {
     }
 }
 
+/// A single keybinding for a drawing tool (e.g. `B` or `Shift+G`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolKey {
+    pub key: char,
+    #[serde(default)]
+    pub shift: bool,
+}
+
+impl ToolKey {
+    pub const fn new(key: char, shift: bool) -> Self {
+        Self { key, shift }
+    }
+
+    pub fn label(self) -> String {
+        let ch = self.key.to_ascii_uppercase();
+        if self.shift {
+            format!("Shift+{}", ch)
+        } else {
+            ch.to_string()
+        }
+    }
+}
+
+/// Customizable hotkeys for every drawing tool, saved in `preferences.json`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolHotkeys {
+    pub pencil: Option<ToolKey>,
+    pub eraser: Option<ToolKey>,
+    pub shade: Option<ToolKey>,
+    pub bucket: Option<ToolKey>,
+    pub eyedropper: Option<ToolKey>,
+    pub line: Option<ToolKey>,
+    pub rect: Option<ToolKey>,
+    pub ellipse: Option<ToolKey>,
+    pub gradient: Option<ToolKey>,
+    pub select: Option<ToolKey>,
+    pub move_tool: Option<ToolKey>,
+    pub magic_wand: Option<ToolKey>,
+    pub lasso: Option<ToolKey>,
+}
+
+impl Default for ToolHotkeys {
+    fn default() -> Self {
+        Self {
+            pencil: Some(ToolKey::new('b', false)),
+            eraser: Some(ToolKey::new('e', false)),
+            shade: Some(ToolKey::new('d', false)),
+            bucket: Some(ToolKey::new('g', false)),
+            eyedropper: Some(ToolKey::new('i', false)),
+            line: Some(ToolKey::new('l', false)),
+            rect: Some(ToolKey::new('u', false)),
+            ellipse: Some(ToolKey::new('o', false)),
+            gradient: Some(ToolKey::new('g', true)),
+            select: Some(ToolKey::new('m', false)),
+            move_tool: Some(ToolKey::new('v', false)),
+            magic_wand: Some(ToolKey::new('w', false)),
+            lasso: Some(ToolKey::new('q', false)),
+        }
+    }
+}
+
+impl ToolHotkeys {
+    pub const ALL_TOOLS: [ToolKind; 13] = [
+        ToolKind::Pencil,
+        ToolKind::Eraser,
+        ToolKind::Shade,
+        ToolKind::BucketFill,
+        ToolKind::Eyedropper,
+        ToolKind::Line,
+        ToolKind::Rect,
+        ToolKind::Ellipse,
+        ToolKind::Gradient,
+        ToolKind::Select,
+        ToolKind::Move,
+        ToolKind::MagicWand,
+        ToolKind::Lasso,
+    ];
+
+    pub fn get(&self, tool: ToolKind) -> Option<ToolKey> {
+        match tool {
+            ToolKind::Pencil => self.pencil,
+            ToolKind::Eraser => self.eraser,
+            ToolKind::Shade => self.shade,
+            ToolKind::BucketFill => self.bucket,
+            ToolKind::Eyedropper => self.eyedropper,
+            ToolKind::Line => self.line,
+            ToolKind::Rect => self.rect,
+            ToolKind::Ellipse => self.ellipse,
+            ToolKind::Gradient => self.gradient,
+            ToolKind::Select => self.select,
+            ToolKind::Move => self.move_tool,
+            ToolKind::MagicWand => self.magic_wand,
+            ToolKind::Lasso => self.lasso,
+        }
+    }
+
+    fn slot_mut(&mut self, tool: ToolKind) -> &mut Option<ToolKey> {
+        match tool {
+            ToolKind::Pencil => &mut self.pencil,
+            ToolKind::Eraser => &mut self.eraser,
+            ToolKind::Shade => &mut self.shade,
+            ToolKind::BucketFill => &mut self.bucket,
+            ToolKind::Eyedropper => &mut self.eyedropper,
+            ToolKind::Line => &mut self.line,
+            ToolKind::Rect => &mut self.rect,
+            ToolKind::Ellipse => &mut self.ellipse,
+            ToolKind::Gradient => &mut self.gradient,
+            ToolKind::Select => &mut self.select,
+            ToolKind::Move => &mut self.move_tool,
+            ToolKind::MagicWand => &mut self.magic_wand,
+            ToolKind::Lasso => &mut self.lasso,
+        }
+    }
+
+    /// Assign `bind` to `tool`, clearing any other tool that used the same key.
+    pub fn set(&mut self, tool: ToolKind, bind: Option<ToolKey>) {
+        let normalized = bind.map(|b| ToolKey::new(b.key.to_ascii_lowercase(), b.shift));
+        if let Some(target) = normalized {
+            for other in Self::ALL_TOOLS {
+                if other != tool && self.get(other) == Some(target) {
+                    *self.slot_mut(other) = None;
+                }
+            }
+        }
+        *self.slot_mut(tool) = normalized;
+    }
+
+    pub fn label(&self, tool: ToolKind) -> String {
+        self.get(tool)
+            .map(|k| k.label())
+            .unwrap_or_else(|| "None".to_string())
+    }
+
+    /// Resolve a pressed character + Shift state to a tool.
+    pub fn tool_for(&self, ch: char, shift: bool) -> Option<ToolKind> {
+        let lower = ch.to_ascii_lowercase();
+        let exact = ToolKey::new(lower, shift);
+        for tool in Self::ALL_TOOLS {
+            if self.get(tool) == Some(exact) {
+                return Some(tool);
+            }
+        }
+        if shift {
+            let plain = ToolKey::new(lower, false);
+            for tool in Self::ALL_TOOLS {
+                if self.get(tool) == Some(plain) {
+                    return Some(tool);
+                }
+            }
+        }
+        None
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -77,6 +232,10 @@ pub struct Preferences {
     pub mcp_port: u16,
     /// 0 = off. Only saves sprites that already have a project file.
     pub autosave_minutes: u32,
+    /// Allow Fit Frames to Audio to exceed the 1,000-frame safety cap.
+    pub unlimited_audio_frames: bool,
+    /// Custom tool hotkeys.
+    pub tool_hotkeys: ToolHotkeys,
 }
 
 impl Default for Preferences {
@@ -92,6 +251,8 @@ impl Default for Preferences {
             mcp_enabled: true,
             mcp_port: DEFAULT_MCP_PORT,
             autosave_minutes: 0,
+            unlimited_audio_frames: false,
+            tool_hotkeys: ToolHotkeys::default(),
         }
     }
 }

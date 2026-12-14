@@ -7,27 +7,32 @@ use super::skin::IconKind;
 use super::{CanvasViewportState, ExportModalState, NewCanvasModalState};
 
 /// Vertical tool strip down the left edge, grouped: paint, shapes, selection.
-pub fn show_tool_column(ui: &mut PixUi<'_>, rect: Rect, active_tool: &mut ToolKind) {
+pub fn show_tool_column(
+    ui: &mut PixUi<'_>,
+    rect: Rect,
+    active_tool: &mut ToolKind,
+    hotkeys: &crate::prefs::ToolHotkeys,
+) {
     ui.panel(rect);
-    let groups: [&[(ToolKind, IconKind, &str)]; 3] = [
+    let groups: [&[(ToolKind, IconKind, &str, &str)]; 3] = [
         &[
-            (ToolKind::Pencil, IconKind::Pencil, "Pencil (B)"),
-            (ToolKind::Eraser, IconKind::Eraser, "Eraser (E)"),
-            (ToolKind::Shade, IconKind::Shade, "Shade (D)  Darken along the palette, Shift: lighten"),
-            (ToolKind::BucketFill, IconKind::Bucket, "Bucket Fill (G)"),
-            (ToolKind::Eyedropper, IconKind::Eyedropper, "Eyedropper (I, or hold Alt)"),
+            (ToolKind::Pencil, IconKind::Pencil, "Pencil", ""),
+            (ToolKind::Eraser, IconKind::Eraser, "Eraser", ""),
+            (ToolKind::Shade, IconKind::Shade, "Shade", "  Darken along the palette, Shift: lighten"),
+            (ToolKind::BucketFill, IconKind::Bucket, "Bucket Fill", ""),
+            (ToolKind::Eyedropper, IconKind::Eyedropper, "Eyedropper", "  or hold Alt"),
         ],
         &[
-            (ToolKind::Line, IconKind::Line, "Line (L)  Shift: snap to 45 degrees"),
-            (ToolKind::Rect, IconKind::Rect, "Rectangle (U)  Shift: square, Ctrl: filled"),
-            (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse (O)  Shift: circle, Ctrl: filled"),
-            (ToolKind::Gradient, IconKind::Gradient, "Gradient (Shift+G)  Drag primary to secondary over the selection,\nor the same-color area under the start. Shift: snap to 45 degrees"),
+            (ToolKind::Line, IconKind::Line, "Line", "  Shift: snap to 45 degrees"),
+            (ToolKind::Rect, IconKind::Rect, "Rectangle", "  Shift: square, Ctrl: filled"),
+            (ToolKind::Ellipse, IconKind::Ellipse, "Ellipse", "  Shift: circle, Ctrl: filled"),
+            (ToolKind::Gradient, IconKind::Gradient, "Gradient", "  Drag primary to secondary over the selection,\nor the same-color area under the start. Shift: snap to 45 degrees"),
         ],
         &[
-            (ToolKind::Select, IconKind::Select, "Select (M)  Shift: add, Ctrl: subtract, Ctrl+A all, Esc clears"),
-            (ToolKind::Move, IconKind::Move, "Move (V)  Drag or arrow keys"),
-            (ToolKind::MagicWand, IconKind::MagicWand, "Magic Wand (W)  Shift: add, Ctrl: subtract"),
-            (ToolKind::Lasso, IconKind::Lasso, "Lasso (Q)  Shift: add, Ctrl: subtract"),
+            (ToolKind::Select, IconKind::Select, "Select", "  Shift: add, Ctrl: subtract, Ctrl+A all, Esc clears"),
+            (ToolKind::Move, IconKind::Move, "Move", "  Drag or arrow keys"),
+            (ToolKind::MagicWand, IconKind::MagicWand, "Magic Wand", "  Shift: add, Ctrl: subtract"),
+            (ToolKind::Lasso, IconKind::Lasso, "Lasso", "  Shift: add, Ctrl: subtract"),
         ],
     ];
     let size = rect.w - 6;
@@ -38,11 +43,15 @@ pub fn show_tool_column(ui: &mut PixUi<'_>, rect: Rect, active_tool: &mut ToolKi
             ui.separator_h(x + 1, y + 1, size - 2);
             y += 5;
         }
-        for &(kind, icon, tip) in group.iter() {
+        for &(kind, icon, name, extra) in group.iter() {
             if y + size > rect.bottom() - 2 {
                 return;
             }
-            if ui.button(Rect::new(x, y, size, size), "", Some(icon), *active_tool == kind, true, Some(tip)) {
+            let tip = match hotkeys.get(kind) {
+                Some(k) => format!("{} ({}){}", name, k.label(), extra),
+                None => format!("{}{}", name, extra),
+            };
+            if ui.button(Rect::new(x, y, size, size), "", Some(icon), *active_tool == kind, true, Some(&tip)) {
                 *active_tool = kind;
             }
             y += size + 1;

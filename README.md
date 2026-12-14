@@ -74,6 +74,10 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 - **Tiled Mode**: View > Tiled Mode shows the canvas repeated 3x3 (Both), 3x1 (X only) or 1x3 (Y only) to check that textures tile seamlessly. Pencil, Eraser, Shade, Bucket and Eyedropper work on any copy and wrap around the edges. Copies are dimmed (View > Dim Tiled Copies to turn off).
 - **2.5D Sprite Stacking**: Treat visible layers as horizontal Z-slices (`View > 2.5D Stack Preview`) with a live rotatable turntable, auto-spin, Z-step thickness, depth shading and RotSprite mode. Export 8–32 angle turntable sprite sheets or spinning GIFs from `File > Export > Stack`, `pivxel-cli export --stack-sheet / --stack-gif`, or the `export_stack` MCP tool, and let Claude inspect 2.5D turnarounds with `preview` (`stack_angle` / `stack_angles`).
 - **Binary `.pvx` Save Format**: Save compact zlib-compressed binary projects as `.pvx` (alongside human-readable `.pivxel` JSON). Both open seamlessly from `File > Open`, `pivxel-cli`, and MCP `load_project`.
+- **Timeline Audio Track**: Load `.wav`, `.mp3`, `.ogg`, or `.flac` audio (`Frame > Load Audio...`) with a live pixel waveform drawn across your frames, synced `Space` playback, mute toggle, and `Frame > Fit Frames to Audio`.
+- **Live Mini-Preview**: Toggle `View > Mini Preview` for an actual-size `1x–4x` preview window with independent animation playback while painting zoomed in.
+- **GUI Outline, Auto-Shade & Remap to Palette**: One-click `Sprite > Outline...`, `Sprite > Auto-Shade...` (3×3 light compass), and `Sprite > Remap to Palette...` (with optional 4×4 Bayer dithering), plus the `remap_palette` MCP tool.
+- **Custom Tool Hotkeys**: Reassign any tool hotkey (`Edit > Tool Hotkeys...`) to any key or `Shift+key`, saved in your preferences.
 - **Lua Mods**: Add your own commands to the Mods menu with small Luau scripts that use the same tools as Claude. Each command is one undo step, and mods run sandboxed. See [Making Mods](#making-mods).
 
 ---

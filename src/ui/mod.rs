@@ -22,6 +22,9 @@ pub mod replace_color_modal;
 pub mod sheet_import_modal;
 pub mod pixel_snap_modal;
 pub mod stack_preview;
+pub mod mini_preview;
+pub mod effects_modal;
+pub mod hotkeys_modal;
 
 use std::time::Instant;
 

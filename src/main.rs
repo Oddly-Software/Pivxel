@@ -46,6 +46,11 @@ struct Cli {
 
     #[arg(long, help = "Disable the built-in MCP HTTP/SSE server in GUI mode")]
     no_mcp_http: bool,
+
+    /// Sprite to open on launch (.pivxel, .pvx, .aseprite/.ase or .png).
+    /// Windows passes this when you double-click an associated file.
+    #[arg(value_name = "FILE")]
+    file: Option<std::path::PathBuf>,
 }
 
 /// An explicit --mcp-port wins; otherwise the port from Preferences.
@@ -88,6 +93,9 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
 
     let mut app = PivxelApp::new(state, mcp_status, http_handle);
     app.start_on_home();
+    if let Some(file) = &cli.file {
+        app.open_path_unchecked(file);
+    }
     event_loop
         .run_app(&mut app)
         .map_err(|e| format!("Failed to run Pivxel GUI: {}", e))
@@ -152,5 +160,10 @@ mod tests {
         assert!(no_http_cli.no_mcp_http);
 
         assert!(Cli::try_parse_from(["pivxel", "--mcp-stdio", "--mcp-bridge"]).is_err());
+
+        // Double-clicking a sprite in Explorer runs `pivxel.exe "<path>"`.
+        let open_cli = Cli::try_parse_from(["pivxel", "C:\\art\\frog.pivxel"]).unwrap();
+        assert_eq!(open_cli.file.as_deref(), Some(std::path::Path::new("C:\\art\\frog.pivxel")));
+        assert!(default_cli.file.is_none());
     }
 }

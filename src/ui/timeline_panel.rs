@@ -59,6 +59,7 @@ pub fn show_timeline_panel(
     playback: &mut PlaybackState,
     scroll_x: &mut i32,
     tag_ui: &mut TagModalState,
+    audio: &mut crate::audio::TimelineAudio,
 ) {
     ui.panel(rect);
 
@@ -205,7 +206,21 @@ pub fn show_timeline_panel(
         tool_ctrl.abort_stroke();
         tag_ui.open_new(sel_from, sel_to, next_tag_name(&tags));
     }
-    x += 30;
+    x += 28;
+
+    if let Some(track) = &audio.track {
+        let lbl = if audio.muted { "Mute" } else { "Aud" };
+        let tip = format!(
+            "Audio: {} ({:.1}s) — click to {} (Frame > Clear Audio to remove)",
+            track.name,
+            track.duration_secs,
+            if audio.muted { "unmute" } else { "mute" }
+        );
+        if ui.button(Rect::new(x, y, 28, h), lbl, None, !audio.muted, true, Some(&tip)) {
+            audio.toggle_mute();
+        }
+        x += 30;
+    }
 
     ui.separator_v(x, y + 1, h - 2);
     x += 5;
@@ -267,13 +282,19 @@ pub fn show_timeline_panel(
         }
     }
 
+    let mut frame_t0 = 0.0f64;
     for idx in 0..frame_count {
+        let (ms, custom) = durations[idx];
+        let frame_dur = ms.max(1) as f64 / 1000.0;
+        let t0 = frame_t0;
+        let t1 = frame_t0 + frame_dur;
+        frame_t0 = t1;
+
         let fr = Rect::new(tab_x(idx), inner.y, tab_w, inner.h);
         if fr.right() < inner.x || fr.x > inner.right() {
             continue;
         }
         let in_range = tag_ui.range_anchor.is_some() && (sel_from..=sel_to).contains(&idx);
-        let (ms, custom) = durations[idx];
         let tip = format!(
             "F{}: {} ms{}\nShift+click: pick a range to tag or reverse",
             idx + 1,
@@ -292,6 +313,30 @@ pub fn show_timeline_panel(
             }
             let mut guard = shared_state.lock().expect("studio state lock");
             let _ = guard.apply_select_frame(idx);
+        }
+        // Pixel audio waveform strip along the bottom edge of each frame cell.
+        if let Some(track) = &audio.track {
+            let wf_w = (fr.w - 4).max(1);
+            let wf_max_h = 5i32;
+            let wf_col = if audio.muted {
+                crate::canvas::RgbaColor::new(110, 110, 130, 180)
+            } else if idx == active_frame {
+                crate::canvas::RgbaColor::new(40, 95, 95, 220)
+            } else {
+                crate::canvas::RgbaColor::new(80, 215, 190, 210)
+            };
+            for px in 0..wf_w {
+                let st0 = t0 + (px as f64 / wf_w as f64) * frame_dur;
+                let st1 = t0 + ((px + 1) as f64 / wf_w as f64) * frame_dur;
+                let amp = track.peak_in_range(st0, st1);
+                let bh = (amp * wf_max_h as f32).round() as i32;
+                if bh > 0 {
+                    ui.buf.fill_rect(
+                        Rect::new(fr.x + 2 + px, fr.bottom() - 1 - bh, 1, bh),
+                        wf_col,
+                    );
+                }
+            }
         }
         // Frames with their own timing get a small dot.
         if custom {

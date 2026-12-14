@@ -32,6 +32,9 @@ pub enum MenuAction {
     DuplicateFrame,
     DeleteFrame,
     PlayPause,
+    LoadAudio,
+    FitFramesToAudio,
+    ClearAudio,
     ToggleGrid,
     ZoomIn,
     ZoomOut,
@@ -46,6 +49,7 @@ pub enum MenuAction {
     ToggleOnion,
     ToggleLayerLock,
     Preferences,
+    ToolHotkeys,
     NewTilemapLayer,
     ConvertToTilemap,
     LoadPalette,
@@ -69,6 +73,9 @@ pub enum MenuAction {
     CropToSelection,
     Autocrop,
     ReplaceColor,
+    Outline,
+    AutoShade,
+    RemapPalette,
     ReverseFrames,
     ImportSpriteSheet,
     PixelArtSnapper,
@@ -78,6 +85,7 @@ pub enum MenuAction {
     TiledY,
     ToggleTiledDim,
     ToggleStackPreview,
+    ToggleMiniPreview,
     /// Run the mod command with this index in `ModManager::commands`.
     ModCommand(usize),
     ReloadMods,
@@ -115,6 +123,8 @@ pub struct MenuContext {
     pub tiled: crate::canvas::TiledMode,
     pub tiled_dim: bool,
     pub stack_preview: bool,
+    pub mini_preview: bool,
+    pub has_audio: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -222,6 +232,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 item("Deselect", "Ctrl+D", Deselect, e && c.has_selection),
                 Entry::Sep,
                 item("Preferences...", "Ctrl+,", Preferences, true),
+                item("Tool Hotkeys...", "", ToolHotkeys, true),
             ],
         ),
         (
@@ -243,6 +254,9 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 ),
                 item("Autocrop", "", Autocrop, e),
                 item("Replace Color...", "", ReplaceColor, e),
+                item("Outline...", "", Outline, e && c.can_transform),
+                item("Auto-Shade...", "", AutoShade, e && c.can_transform),
+                item("Remap to Palette...", "", RemapPalette, e),
                 item("Pixel Art Snapper...", "", PixelArtSnapper, e),
             ],
         ),
@@ -293,6 +307,10 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 check("Play Animation", "Space", PlayPause, e, c.playing),
                 Entry::Sep,
                 item("Reverse Frames", "", ReverseFrames, e && c.many_frames),
+                Entry::Sep,
+                item("Load Audio...", "", LoadAudio, e),
+                item("Fit Frames to Audio", "", FitFramesToAudio, e && c.has_audio),
+                item("Clear Audio", "", ClearAudio, e && c.has_audio),
             ],
         ),
         (
@@ -300,6 +318,7 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
             vec![
                 check("Pixel Grid", "", ToggleGrid, e, c.grid),
                 check("Onion Skin", "", ToggleOnion, e, c.onion),
+                check("Mini Preview", "", ToggleMiniPreview, e, c.mini_preview),
                 check("2.5D Stack Preview", "", ToggleStackPreview, e, c.stack_preview),
                 Entry::Sep,
                 check("Isometric Mode", "K", ToggleIso, e, c.iso),
