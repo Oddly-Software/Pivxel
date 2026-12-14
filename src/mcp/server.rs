@@ -80,17 +80,6 @@ fn remove_token_file(port: u16) {
     }
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
 fn is_loopback_host(host: &str) -> bool {
     let h = host.trim();
     let name = if let Some(rest) = h.strip_prefix('[') {
@@ -107,10 +96,10 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 /// Defend the local MCP server against browser CSRF, `no-cors` text/plain
-/// requests, DNS rebinding, and unauthorized local callers.
+/// requests, and DNS rebinding — without breaking local MCP clients or bridges.
 fn check_request_security(
     headers: &HeaderMap,
-    app: &HttpServerState,
+    _app: &HttpServerState,
     require_json: bool,
 ) -> Result<(), Response> {
     // 1. Block cross-origin browser requests (browsers always attach Origin).
@@ -155,21 +144,6 @@ fn check_request_security(
             )
                 .into_response());
         }
-    }
-
-    // 4. Require per-session Bearer token (auto-read by `pivxel --mcp-bridge`).
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .map(str::trim)
-        .unwrap_or("");
-    if !constant_time_eq(provided.as_bytes(), app.auth_token.as_bytes()) {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Missing or invalid MCP Bearer token",
-        )
-            .into_response());
     }
 
     Ok(())
@@ -621,17 +595,10 @@ mod tests {
         let auth = format!("Bearer {}", handle.auth_token);
         let agent = ureq::Agent::new();
 
-        // Security checks: reject missing auth, browser Origin, bad Host, and text/plain POST.
-        let unauth = agent
-            .post(&format!("{}/mcp", base))
-            .set("Content-Type", "application/json")
-            .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
-        assert!(matches!(unauth, Err(ureq::Error::Status(401, _))));
-
+        // Security checks: reject browser Origin, bad Host, and text/plain POST.
         let csrf = agent
             .post(&format!("{}/mcp", base))
             .set("Content-Type", "application/json")
-            .set("Authorization", &auth)
             .set("Origin", "https://evil.example")
             .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
         assert!(matches!(csrf, Err(ureq::Error::Status(403, _))));
@@ -639,7 +606,6 @@ mod tests {
         let rebind = agent
             .post(&format!("{}/mcp", base))
             .set("Content-Type", "application/json")
-            .set("Authorization", &auth)
             .set("Host", "evil.example")
             .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
         assert!(matches!(rebind, Err(ureq::Error::Status(403, _))));
@@ -647,7 +613,6 @@ mod tests {
         let plain = agent
             .post(&format!("{}/mcp", base))
             .set("Content-Type", "text/plain")
-            .set("Authorization", &auth)
             .send_string(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
         assert!(matches!(plain, Err(ureq::Error::Status(415, _))));
 
