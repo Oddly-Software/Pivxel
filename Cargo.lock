@@ -2502,7 +2502,7 @@ dependencies = [
 
 [[package]]
 name = "pivxel"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "arboard",
  "axum",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "pivxel-cli"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anstream",
  "anstyle",

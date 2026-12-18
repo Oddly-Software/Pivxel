@@ -25,12 +25,14 @@ pub enum ToolKind {
     /// Drag a line to fill the selection (or the same-color region under the
     /// start point) with a primary-to-secondary gradient.
     Gradient,
+    /// Place and edit crisp bitmap text on a text layer.
+    Text,
 }
 
 impl ToolKind {
     /// Tools that change pixels (and so respect layer locks).
     pub fn edits_pixels(self) -> bool {
-        !matches!(self, ToolKind::Eyedropper | ToolKind::Select | ToolKind::MagicWand | ToolKind::Lasso)
+        !matches!(self, ToolKind::Eyedropper | ToolKind::Select | ToolKind::MagicWand | ToolKind::Lasso | ToolKind::Text)
     }
 
     pub fn is_shape(self) -> bool {
@@ -255,6 +257,9 @@ impl ToolController {
         x: i32,
         y: i32,
     ) -> bool {
+        if state.doc.active_layer_ref().text.is_some() && tool != ToolKind::Text {
+            return false;
+        }
         if tool.edits_pixels() && state.doc.active_layer_ref().locked {
             return false;
         }
@@ -398,6 +403,7 @@ impl ToolController {
                 self.gradient_mask = Some(mask);
                 self.redraw_gradient(state, x, y)
             }
+            ToolKind::Text => false,
         }
     }
 

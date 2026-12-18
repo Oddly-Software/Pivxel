@@ -103,6 +103,7 @@ pub struct ToolHotkeys {
     pub move_tool: Option<ToolKey>,
     pub magic_wand: Option<ToolKey>,
     pub lasso: Option<ToolKey>,
+    pub text: Option<ToolKey>,
 }
 
 impl Default for ToolHotkeys {
@@ -121,12 +122,13 @@ impl Default for ToolHotkeys {
             move_tool: Some(ToolKey::new('v', false)),
             magic_wand: Some(ToolKey::new('w', false)),
             lasso: Some(ToolKey::new('q', false)),
+            text: Some(ToolKey::new('t', false)),
         }
     }
 }
 
 impl ToolHotkeys {
-    pub const ALL_TOOLS: [ToolKind; 13] = [
+    pub const ALL_TOOLS: [ToolKind; 14] = [
         ToolKind::Pencil,
         ToolKind::Eraser,
         ToolKind::Shade,
@@ -140,6 +142,7 @@ impl ToolHotkeys {
         ToolKind::Move,
         ToolKind::MagicWand,
         ToolKind::Lasso,
+        ToolKind::Text,
     ];
 
     pub fn get(&self, tool: ToolKind) -> Option<ToolKey> {
@@ -157,6 +160,7 @@ impl ToolHotkeys {
             ToolKind::Move => self.move_tool,
             ToolKind::MagicWand => self.magic_wand,
             ToolKind::Lasso => self.lasso,
+            ToolKind::Text => self.text,
         }
     }
 
@@ -175,6 +179,7 @@ impl ToolHotkeys {
             ToolKind::Move => &mut self.move_tool,
             ToolKind::MagicWand => &mut self.magic_wand,
             ToolKind::Lasso => &mut self.lasso,
+            ToolKind::Text => &mut self.text,
         }
     }
 

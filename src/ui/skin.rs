@@ -315,6 +315,7 @@ pub enum IconKind {
     Lasso,
     Gradient,
     RadialGradient,
+    Text,
 }
 
 pub struct Sprite9 {
@@ -912,6 +913,17 @@ pub fn icon_bitmap(kind: IconKind) -> &'static [&'static str; 9] {
             "##.ooo.##",
             ".##.#.##.",
             "..#####..",
+            ".........",
+        ],
+        IconKind::Text => &[
+            ".........",
+            "..#####..",
+            "....#....",
+            "....#....",
+            "....#....",
+            "....#....",
+            "....#....",
+            "....#....",
             ".........",
         ],
     }

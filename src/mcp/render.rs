@@ -18,6 +18,14 @@ pub(super) fn definitions() -> Vec<Value> {
     let modes: Vec<&str> = BlendMode::ALL.iter().map(|m| m.id()).collect();
     vec![
         json!({
+            "name": "set_layer_opacity",
+            "description": "Set a layer's opacity on every frame. opacity is normalized from 0 (invisible) to 1 (fully opaque). One undo step when changed.",
+            "inputSchema": { "type": "object", "properties": {
+                "name": { "type": "string", "description": "Layer name (default: the active layer)" },
+                "opacity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "0 is invisible, 1 is fully opaque" }
+            }, "required": ["opacity"] }
+        }),
+        json!({
             "name": "set_layer_blend",
             "description": "Set how a layer mixes with the layers under it (all frames). Normal covers; multiply darkens (shadows), screen/addition lighten (glows, light), overlay/soft_light/hard_light add contrast or tint, color_dodge/color_burn intensify, darken/lighten keep the darker/lighter color, difference/exclusion invert, subtract removes. Used by the canvas, preview and every export. One undo step.",
             "inputSchema": { "type": "object", "properties": {
@@ -65,6 +73,7 @@ pub(super) fn definitions() -> Vec<Value> {
 
 pub(super) fn dispatch(name: &str, args: &Map<String, Value>, state: &SharedStudioState) -> Option<ToolResult> {
     Some(match name {
+        "set_layer_opacity" => set_layer_opacity(args, state),
         "set_layer_blend" => set_layer_blend(args, state),
         "set_tiled_mode" => set_tiled_mode(args, state),
         "export_stack" => export_stack(args, state),
@@ -97,6 +106,42 @@ fn set_layer_blend(args: &Map<String, Value>, state: &SharedStudioState) -> Tool
     g.last_mcp_tool = Some("set_layer_blend".to_string());
     let out = json!({ "layer": g.doc.frames[0].layers[idx].name, "blend_mode": mode.id() });
     Ok((tool_ok(out.to_string()), true))
+}
+
+fn set_layer_opacity(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {
+    let opacity = match args.get("opacity").and_then(Value::as_f64) {
+        Some(value) if value.is_finite() && (0.0..=1.0).contains(&value) => (value * 255.0).round() as u8,
+        Some(_) => return Ok((tool_err("Opacity must be between 0 and 1".to_string()), false)),
+        None => return Err((INVALID_PARAMS, "Parameter 'opacity' must be a number".to_string())),
+    };
+    let mut g = lock(state)?;
+    let idx = match args.get("name") {
+        None | Some(Value::Null) => g.doc.active_layer,
+        Some(_) => {
+            let name = req_str(args, "name")?;
+            match g.doc.frames[0].layers.iter().position(|layer| layer.name == name) {
+                Some(index) => index,
+                None => return Ok((tool_err(format!("Layer '{}' not found", name)), false)),
+            }
+        }
+    };
+    let Some(layer) = g.doc.frames[0].layers.get(idx) else {
+        return Ok((tool_err(format!("Layer index {} out of range", idx)), false));
+    };
+    let layer_name = layer.name.clone();
+    let changed = g.doc.frames.iter().any(|frame| frame.layers[idx].opacity != opacity);
+    if changed {
+        if let Err(error) = g.apply_set_layer_opacity(idx, opacity) {
+            return Ok((tool_err(error), false));
+        }
+        g.last_mcp_tool = Some("set_layer_opacity".to_string());
+    }
+    Ok((tool_ok(json!({
+        "layer": layer_name,
+        "opacity": opacity as f64 / 255.0,
+        "opacity_byte": opacity,
+        "changed": changed
+    }).to_string()), changed))
 }
 
 fn set_tiled_mode(args: &Map<String, Value>, state: &SharedStudioState) -> ToolResult {

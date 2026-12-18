@@ -44,6 +44,7 @@ Pivxel is written in Rust (`winit` + `wgpu`, with its own pixel-perfect UI). It 
 
 - **True Integer Pixel Canvas**: Crisp nearest-neighbor rendering (`1x1` up to `512x512`), checkerboard transparency backdrop, toggleable `1x1` pixel grid overlay, cursor-centered zoom, and smooth panning.
 - **Manual Drawing Tools & Shortcuts**: Pencil (`B`), Eraser (`E`), Eyedropper (`I`, or hold `Alt`), Bucket Fill (`G`), Line (`L`), Rectangle (`U`) and Ellipse (`O`) with live preview (`Shift` snaps to 45° / squares / circles, `Ctrl` fills), undo/redo history (up to 100 steps), active color hex input, and editable swatch palette.
+- **Live Bitmap Text**: Use the Text tool (`T`) to type directly onto the canvas in a crisp 5×7 pixel font. The primary swatch sets its color; click existing text to edit, drag it to move, choose a compact 3×5 font, and set scale from `0.1×` to `8.0×`. Very small scales lose glyph detail because their strokes are below one canvas pixel. Text stays editable in `.pivxel` and `.pvx` projects, and can be created or edited through the `set_text` MCP tool.
 - **Selection & Move**: Marquee select (`M`), Move (`V`) with drag or arrow-key nudges (`Shift` = 8 px), cut / copy / paste / delete (`Ctrl+X / C / V`, `Del`), select all / deselect (`Ctrl+A / D`, `Esc`). Drawing tools stay inside the selection.
 - **Layers & Multi-Frame Animation**: Synchronized layer stack across frames (create, select, show/hide/toggle visibility, delete) plus a multi-frame timeline with add/duplicate/delete frame, `1–24` FPS playback preview, and Porter-Duff `source-over` alpha compositing.
 - **Animation Tags & Frame Timing**: Name frame ranges (`idle`, `walk`) as tags with forward, reverse or ping-pong playback. Shift+click frames in the timeline and press **Tag**, or click a tag bar to rename or delete it. Frames can hold longer than the FPS, and GIFs and sprite sheets can be exported per tag.
@@ -179,7 +180,7 @@ Use `/sse` instead of `/mcp` for clients that only support the older HTTP+SSE tr
 
 ## MCP Tool Reference
 
-Pivxel exposes 62 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
+Pivxel exposes 64 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). Colors accept `"transparent"` or `#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA` hex strings (with or without `#`).
 
 | Tool | Parameters | Description |
 |---|---|---|
@@ -196,11 +197,12 @@ Pivxel exposes 62 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `export_png` | `path` *(string, required)*, `frame_index`, `scale` *(optional)* | Export a frame as a lossless nearest-neighbor PNG. |
 | `export_sprite_sheet` | `path` *(string, required)*, `scale`, `columns`, `tag`, `json` *(optional)* | Export all frames, or one tag's, as a lossless sprite-sheet PNG. `json: true` also writes `<name>.json` (frame rects, durations, tags) in Aseprite's array format, which most engine importers read. |
 | `save_project` / `load_project` | `path` *(string, required)* | Save or restore an editable JSON project containing layers, frames, palette, and FPS. |
-| `get_canvas_state` | `include_pixels`, `frame_index`, `include_layer_pixels` *(optional)* | Returns dimensions, frames, FPS, revision, layers, palette, and composited pixel data. A non-active frame can be inspected without changing selection; optional sparse per-layer pixels are available for debugging and iterative edits. |
+| `get_canvas_state` | `include_pixels`, `frame_index`, `include_layer_pixels` *(optional)* | Returns dimensions, frames, FPS, revision, layers (including opacity and blend mode), palette, and composited pixel data. A non-active frame can be inspected without changing selection; optional sparse per-layer pixels are available for debugging and iterative edits. |
 | `preview` | `frames` (`active`/`all`), `frame_index`, `scale`, `grid`, `rulers`, `reference` (`auto`/`off`/`under`/`side`), `background`, `layer`, `columns`, `tag`, `onion` (`off`/`prev`/`next`/`both`), `tiled` (`off`/`both`/`x`/`y`) *(all optional)* | Returns a PNG **image** of the canvas scaled up with a pixel grid (bold every 8 px) and x/y coordinate rulers, so the AI can see its work. Can show all frames (or one tag's) side by side, ghost the previous frame (red) and next frame (blue) under each one to check motion, and show the reference image underneath or next to it. |
 | `load_reference` / `set_reference` / `clear_reference` | `path`, `x`, `y`, `opacity` (0..1), `visible` | Locked reference PNG drawn under the canvas in the GUI and in previews; never exported or edited. Loading returns the colors it uses. |
 | `import_image` | `path` *(required)*, `x`, `y`, `layer`, `fit_canvas` | Paste a PNG onto a layer to edit it (e.g. make a variant of an existing sprite). |
 | `draw_map` | `rows` *(array of strings)*, `legend` *({char: hex})*, `x`, `y` | Paint a block from text, one character per pixel; `.`/space leave pixels untouched. |
+| `set_text` | `text`, `layer`, `x`, `y`, `color`, `font` (`standard`/`compact`), `scale` *(0.1..8.0)* | Create or update editable bitmap text on the active frame. A missing named layer is created; otherwise omitted style and position fields keep their current values. |
 | `draw_line` / `draw_rect` / `draw_ellipse` | points or box + `hex`, `filled`, `closed` | Clean 1px lines, polylines, rectangles and symmetric ellipses. |
 | `mirror` / `flip_layer` / `shift_layer` | `axis`, `reverse`, `center` / `axis` / `dx`, `dy`, `wrap` | Symmetry, flips and moving layer content. |
 | `outline` | `hex`, `outside`, `diagonal` | 1px outline around every shape on the active layer. |
@@ -222,6 +224,7 @@ Pivxel exposes 62 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `import_sprite_sheet` | `path` *(required)*, `frame_width`, `frame_height` or `columns`, `rows`, `offset_x`, `offset_y`, `padding_x`, `padding_y`, `json` *(auto, none or a path)*, `skip_empty` *(default true)* | Replace the sprite with frames cut from a sheet PNG, as one undo step. Uses the frame rects, durations and tags of an Aseprite / TexturePacker JSON beside the PNG when there is one. |
 | `gradient_fill` | `x0`, `y0`, `x1`, `y1` *(required)*, `colors` *([from, to])*, `mode` *(dither, palette_steps, smooth)*, `shape` *(linear, radial)*, `x`, `y`, `w`, `h`, `region` *(contiguous, layer)*, `alpha_lock` | Gradient over a rect, the whole layer, or the same-color area under `(x0, y0)`. `dither` (default) adds no new colors. One undo step. |
 | `set_layer_blend` | `mode` *(required: normal, multiply, screen, overlay, darken, lighten, color_dodge, color_burn, hard_light, soft_light, difference, exclusion, addition, subtract)*, `name` *(default: active layer)* | Set a layer's blend mode on all frames (one undo step). `get_canvas_state` lists each layer's `blend_mode`. |
+| `set_layer_opacity` | `opacity` *(required, 0..1)*, `name` *(default: active layer)* | Set a layer's opacity across every frame in one undo step. `get_canvas_state` reports opacity as a normalized value. |
 | `set_tiled_mode` | `mode` *(required: off, both, x, y)*, `dim_copies` | Turn the editor's tiled view on or off. To check seams yourself, call `preview` with `tiled` (`both`/`x`/`y`), which repeats each frame 3x3, 3x1 or 1x3. |
 
 ---
@@ -237,6 +240,7 @@ Pivxel exposes 62 MCP tools over JSON-RPC 2.0 (`tools/list` and `tools/call`). C
 | `I` | **Eyedropper** tool (samples visible composited non-transparent color) |
 | `G` | **Bucket Fill** tool (4-connected flood fill) |
 | `D` | **Shade** brush (steps each pixel one shade darker along the palette, `Shift` lightens) |
+| `T` | **Text** tool: click the canvas and type; click existing text to edit, drag to move, `Enter` adds a line, `Esc` finishes editing |
 | `X` / `Y` / `R` | On a tilemap layer: flip the brush tile horizontally / vertically, rotate it 90° |
 | `Shift+G` | **Gradient** tool (drag from start to end; Dither / Steps / Smooth, linear or radial in the toolbar) |
 | `Ctrl+,` | **Preferences** |

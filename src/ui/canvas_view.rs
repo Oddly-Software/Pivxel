@@ -1,7 +1,376 @@
-use crate::canvas::{brush_bounds, brush_offsets, RgbaColor, SharedStudioState, ToolController, ToolKind};
+use crate::canvas::{brush_bounds, brush_offsets, CanvasDocument, RgbaColor, SharedStudioState, TextFont, TextObject, ToolController, ToolKind};
 
-use super::pixui::{PixUi, Rect};
+use super::pixui::{InputState, PixUi, Rect, SimpleKey};
 use super::{CanvasViewportState, Vec2};
+
+const MAX_TEXT_CHARS: usize = 512;
+
+#[derive(Clone, Debug)]
+struct TextEditSession {
+    frame: usize,
+    layer: usize,
+    object: TextObject,
+    before: CanvasDocument,
+    cursor: usize,
+    anchor: usize,
+    dirty: bool,
+    created_layer: bool,
+    drag: Option<(i32, i32, i32, i32)>,
+}
+
+/// State for the on-canvas bitmap text tool. Edits are live in the document,
+/// then committed as one undo step when the user leaves text editing.
+#[derive(Clone, Debug)]
+pub struct TextToolState {
+    edit: Option<TextEditSession>,
+    pub default_scale_tenths: u16,
+    pub default_font: TextFont,
+    pub scale_input: String,
+    pub scale_input_dirty: bool,
+}
+
+impl Default for TextToolState {
+    fn default() -> Self {
+        Self {
+            edit: None,
+            default_scale_tenths: 10,
+            default_font: TextFont::Standard,
+            scale_input: "1.0".into(),
+            scale_input_dirty: false,
+        }
+    }
+}
+
+impl TextToolState {
+    pub fn is_editing(&self) -> bool { self.edit.is_some() }
+
+    pub fn target(&self) -> Option<(usize, usize)> {
+        self.edit.as_ref().map(|e| (e.frame, e.layer))
+    }
+
+    pub fn finish(&mut self, shared_state: &SharedStudioState) -> bool {
+        let Some(edit) = self.edit.take() else { return false };
+        let mut g = shared_state.lock().expect("studio state lock");
+        if edit.created_layer && edit.object.text.is_empty() {
+            g.doc = edit.before;
+            g.revision += 1;
+            return true;
+        }
+        if edit.dirty {
+            if edit.object.text.is_empty() {
+                if let Some(layer) = g.doc.frames.get_mut(edit.frame).and_then(|f| f.layers.get_mut(edit.layer)) {
+                    layer.text = None;
+                }
+            }
+            g.history.push(edit.before);
+            g.revision += 1;
+        }
+        true
+    }
+
+    pub fn handle_keyboard(&mut self, shared_state: &SharedStudioState, input: &InputState) -> bool {
+        let Some(edit) = self.edit.as_mut() else { return false };
+        let mut chars: Vec<char> = edit.object.text.chars().collect();
+        edit.cursor = edit.cursor.min(chars.len());
+        edit.anchor = edit.anchor.min(chars.len());
+        let mut changed = false;
+        let mut finish = false;
+
+        fn selected(edit: &TextEditSession) -> (usize, usize) {
+            (edit.cursor.min(edit.anchor), edit.cursor.max(edit.anchor))
+        }
+        fn delete_selected(edit: &mut TextEditSession, chars: &mut Vec<char>) -> bool {
+            let (a, b) = selected(edit);
+            if a == b { return false; }
+            chars.drain(a..b);
+            edit.cursor = a;
+            edit.anchor = a;
+            true
+        }
+        fn insert_char(edit: &mut TextEditSession, chars: &mut Vec<char>, ch: char) -> bool {
+            if chars.len() >= MAX_TEXT_CHARS { return false; }
+            delete_selected(edit, chars);
+            chars.insert(edit.cursor, ch);
+            edit.cursor += 1;
+            edit.anchor = edit.cursor;
+            true
+        }
+        fn move_cursor(edit: &mut TextEditSession, next: usize, extend: bool) {
+            edit.cursor = next;
+            if !extend { edit.anchor = next; }
+        }
+
+        if input.ctrl && input.keys_pressed.contains(&SimpleKey::Char('a')) {
+            edit.anchor = 0;
+            edit.cursor = chars.len();
+        } else {
+            for key in &input.keys_pressed {
+                match key {
+                    SimpleKey::Escape => finish = true,
+                    SimpleKey::Enter => changed |= insert_char(edit, &mut chars, '\n'),
+                    SimpleKey::Backspace => {
+                        let removed_selection = delete_selected(edit, &mut chars);
+                        if removed_selection {
+                            changed = true;
+                        } else if edit.cursor > 0 {
+                            chars.remove(edit.cursor - 1);
+                            edit.cursor -= 1;
+                            edit.anchor = edit.cursor;
+                            changed = true;
+                        }
+                    }
+                    SimpleKey::Delete => {
+                        let removed_selection = delete_selected(edit, &mut chars);
+                        if removed_selection {
+                            changed = true;
+                        } else if edit.cursor < chars.len() {
+                            chars.remove(edit.cursor);
+                            changed = true;
+                        }
+                    }
+                    SimpleKey::Left | SimpleKey::Right => {
+                        if !input.shift && edit.cursor != edit.anchor {
+                            let (a, b) = selected(edit);
+                            move_cursor(edit, if *key == SimpleKey::Left { a } else { b }, false);
+                        } else {
+                            let next = if *key == SimpleKey::Left { edit.cursor.saturating_sub(1) } else { (edit.cursor + 1).min(chars.len()) };
+                            move_cursor(edit, next, input.shift);
+                        }
+                    }
+                    SimpleKey::Home | SimpleKey::End => {
+                        let line_start = chars[..edit.cursor].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+                        let line_end = chars[edit.cursor..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| edit.cursor + i);
+                        move_cursor(edit, if *key == SimpleKey::Home { line_start } else { line_end }, input.shift);
+                    }
+                    SimpleKey::Up | SimpleKey::Down => {
+                        let line_start = chars[..edit.cursor].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+                        let column = edit.cursor - line_start;
+                        let line_end = chars[edit.cursor..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| edit.cursor + i);
+                        if *key == SimpleKey::Up && line_start > 0 {
+                            let prev_end = line_start - 1;
+                            let prev_start = chars[..prev_end].iter().rposition(|c| *c == '\n').map_or(0, |i| i + 1);
+                            move_cursor(edit, (prev_start + column).min(prev_end), input.shift);
+                        } else if *key == SimpleKey::Down && line_end < chars.len() {
+                            let next_start = line_end + 1;
+                            let next_end = chars[next_start..].iter().position(|c| *c == '\n').map_or(chars.len(), |i| next_start + i);
+                            move_cursor(edit, (next_start + column).min(next_end), input.shift);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for ch in input.typed_chars.iter().copied().filter(|c| !c.is_control()) {
+                changed |= insert_char(edit, &mut chars, ch);
+            }
+        }
+
+        if changed {
+            edit.object.text = chars.into_iter().collect();
+            edit.dirty = true;
+            let frame = edit.frame;
+            let layer = edit.layer;
+            let object = edit.object.clone();
+            let mut g = shared_state.lock().expect("studio state lock");
+            let (w, h) = (g.doc.width, g.doc.height);
+            if let Some(layer) = g.doc.frames.get_mut(frame).and_then(|f| f.layers.get_mut(layer)) {
+                layer.text = Some(object.clone());
+                layer.pixels = object.rasterize(w, h);
+                g.revision += 1;
+            }
+        }
+        if finish { self.finish(shared_state); }
+        true
+    }
+
+    pub fn adjust_scale(&mut self, shared_state: &SharedStudioState, delta: i16) {
+        let current = self.edit.as_ref().map(|edit| edit.object.scale_tenths()).unwrap_or_else(|| {
+            let g = shared_state.lock().expect("studio state lock");
+            g.doc.active_layer_ref().text.as_ref().map_or(self.default_scale_tenths, TextObject::scale_tenths)
+        });
+        self.set_scale_tenths(shared_state, (current as i32 + delta as i32).clamp(1, 80) as u16);
+    }
+
+    pub fn set_scale_tenths(&mut self, shared_state: &SharedStudioState, scale_tenths: u16) {
+        let scale_tenths = scale_tenths.clamp(1, 80);
+        if let Some(edit) = self.edit.as_mut() {
+            if edit.object.scale_tenths() == scale_tenths { return; }
+            edit.object.set_scale_tenths(scale_tenths);
+            edit.dirty = true;
+            let (frame, layer, object) = (edit.frame, edit.layer, edit.object.clone());
+            let mut g = shared_state.lock().expect("studio state lock");
+            let (w, h) = (g.doc.width, g.doc.height);
+            if let Some(layer) = g.doc.frames.get_mut(frame).and_then(|f| f.layers.get_mut(layer)) {
+                layer.text = Some(object.clone());
+                layer.pixels = object.rasterize(w, h);
+                g.revision += 1;
+            }
+            return;
+        }
+
+        let mut g = shared_state.lock().expect("studio state lock");
+        if g.doc.active_layer_ref().text.is_none() {
+            self.default_scale_tenths = scale_tenths;
+            return;
+        }
+        let snapshot = g.doc.clone();
+        let (w, h) = (g.doc.width, g.doc.height);
+        let layer = g.doc.active_layer_mut();
+        if let Some(object) = layer.text.as_mut() {
+            if object.scale_tenths() == scale_tenths { return; }
+            object.set_scale_tenths(scale_tenths);
+            layer.pixels = object.rasterize(w, h);
+        }
+        g.history.push(snapshot);
+        g.revision += 1;
+    }
+
+    pub fn set_font(&mut self, shared_state: &SharedStudioState, font: TextFont) {
+        if let Some(edit) = self.edit.as_mut() {
+            if edit.object.font == font { return; }
+            edit.object.font = font;
+            edit.dirty = true;
+            let (frame, layer, object) = (edit.frame, edit.layer, edit.object.clone());
+            let mut g = shared_state.lock().expect("studio state lock");
+            let (w, h) = (g.doc.width, g.doc.height);
+            if let Some(layer) = g.doc.frames.get_mut(frame).and_then(|f| f.layers.get_mut(layer)) {
+                layer.text = Some(object.clone());
+                layer.pixels = object.rasterize(w, h);
+                g.revision += 1;
+            }
+            return;
+        }
+
+        let mut g = shared_state.lock().expect("studio state lock");
+        if g.doc.active_layer_ref().text.is_none() {
+            self.default_font = font;
+            return;
+        }
+        let snapshot = g.doc.clone();
+        let (w, h) = (g.doc.width, g.doc.height);
+        let layer = g.doc.active_layer_mut();
+        if let Some(object) = layer.text.as_mut() {
+            if object.font == font { return; }
+            object.font = font;
+            layer.pixels = object.rasterize(w, h);
+        }
+        g.history.push(snapshot);
+        g.revision += 1;
+    }
+
+    fn handle_pointer(
+        &mut self,
+        shared_state: &SharedStudioState,
+        input: &InputState,
+        focused_input: &mut Option<&'static str>,
+        x: i32,
+        y: i32,
+        hovered: bool,
+    ) {
+        if input.left_pressed && !hovered {
+            self.finish(shared_state);
+            *focused_input = None;
+        }
+        if input.left_pressed && hovered {
+            let hit = {
+                let g = shared_state.lock().expect("studio state lock");
+                g.doc.frames[g.doc.active_frame].layers.iter().enumerate().rev().find_map(|(i, layer)| {
+                    let object = layer.text.as_ref()?;
+                    let (bx, by, bw, bh) = object.bounds();
+                    (layer.visible && !layer.locked && bw > 0 && bh > 0 && x >= bx && y >= by && x < bx + bw && y < by + bh)
+                        .then_some((g.doc.active_frame, i, object.clone()))
+                })
+            };
+            if let Some((frame, layer, object)) = hit {
+                if self.edit.as_ref().map_or(true, |e| e.frame != frame || e.layer != layer) {
+                    self.finish(shared_state);
+                    let mut g = shared_state.lock().expect("studio state lock");
+                    g.doc.active_layer = layer;
+                    let before = g.doc.clone();
+                    self.edit = Some(TextEditSession {
+                        frame, layer, object: object.clone(), before,
+                        cursor: cursor_at(&object, x, y), anchor: cursor_at(&object, x, y),
+                        dirty: false, created_layer: false, drag: None,
+                    });
+                    g.revision += 1;
+                } else if let Some(edit) = self.edit.as_mut() {
+                    edit.cursor = cursor_at(&object, x, y);
+                    edit.anchor = edit.cursor;
+                    edit.drag = Some((x, y, object.x, object.y));
+                }
+                if let Some(edit) = self.edit.as_mut() {
+                    edit.drag = Some((x, y, object.x, object.y));
+                }
+                *focused_input = Some("canvas_text");
+            } else {
+                self.finish(shared_state);
+                let mut g = shared_state.lock().expect("studio state lock");
+                let before = g.doc.clone();
+                let n = (1..).find(|n| !g.doc.frames[0].layers.iter().any(|l| l.name == format!("Text {}", n))).unwrap_or(1);
+                if g.doc.manage_layer("create", &format!("Text {}", n)).is_ok() {
+                    let frame = g.doc.active_frame;
+                    let layer = g.doc.active_layer;
+                    let (w, h) = (g.doc.width, g.doc.height);
+                    let mut object = TextObject::new("", x, y, g.doc.constrain(g.primary_color));
+                    object.set_scale_tenths(self.default_scale_tenths);
+                    object.font = self.default_font;
+                    let target = &mut g.doc.frames[frame].layers[layer];
+                    target.text = Some(object.clone());
+                    target.pixels = object.rasterize(w, h);
+                    self.edit = Some(TextEditSession {
+                        frame, layer, object, before,
+                        cursor: 0, anchor: 0, dirty: true, created_layer: true,
+                        drag: None,
+                    });
+                    g.revision += 1;
+                }
+                *focused_input = Some("canvas_text");
+            }
+        }
+
+        if let Some(edit) = self.edit.as_mut() {
+            if !input.left_down { edit.drag = None; }
+            else if let Some((sx, sy, ox, oy)) = edit.drag {
+                let nx = ox + x - sx;
+                let ny = oy + y - sy;
+                if nx != edit.object.x || ny != edit.object.y {
+                    edit.object.x = nx;
+                    edit.object.y = ny;
+                    edit.dirty = true;
+                    let (frame, layer, object) = (edit.frame, edit.layer, edit.object.clone());
+                    let mut g = shared_state.lock().expect("studio state lock");
+                    let (w, h) = (g.doc.width, g.doc.height);
+                    if let Some(layer) = g.doc.frames.get_mut(frame).and_then(|f| f.layers.get_mut(layer)) {
+                        layer.text = Some(object.clone());
+                        layer.pixels = object.rasterize(w, h);
+                        g.revision += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn cursor_at(object: &TextObject, x: i32, y: i32) -> usize {
+    let line_h = object.scale_length(object.line_height()).max(1);
+    let advance = object.scale_length(object.char_advance()).max(1);
+    let lines: Vec<&str> = object.text.split('\n').collect();
+    let line = ((y - object.y).div_euclid(line_h)).clamp(0, lines.len().saturating_sub(1) as i32) as usize;
+    let col = ((x - object.x + advance / 2).div_euclid(advance)).max(0) as usize;
+    let prefix: usize = lines.iter().take(line).map(|s| s.chars().count() + 1).sum();
+    prefix + col.min(lines.get(line).map_or(0, |s| s.chars().count()))
+}
+
+fn cursor_position(object: &TextObject, cursor: usize) -> (i32, i32) {
+    let text: Vec<char> = object.text.chars().collect();
+    let cursor = cursor.min(text.len());
+    let before = &text[..cursor];
+    let line = before.iter().filter(|c| **c == '\n').count() as i32;
+    let col = before.iter().rev().take_while(|c| **c != '\n').count() as i32;
+    (
+        object.x + object.scale_length(col * object.char_advance()),
+        object.y + object.scale_length(line * object.line_height()),
+    )
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct CanvasCache {
@@ -130,6 +499,7 @@ pub fn show_canvas_view(
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     active_tool: ToolKind,
+    text_tool: &mut TextToolState,
     viewport: &mut CanvasViewportState,
     cache: &mut CanvasCache,
 ) -> CanvasViewOutput {
@@ -141,6 +511,11 @@ pub fn show_canvas_view(
         let guard = shared_state.lock().expect("studio state lock");
         (guard.doc.width, guard.doc.height, guard.brush_size, guard.brush_circle)
     };
+
+    if text_tool.edit.as_ref().is_some_and(|e| e.frame != shared_state.lock().expect("studio state lock").doc.active_frame) {
+        text_tool.finish(shared_state);
+        *ui.focused_input = None;
+    }
 
     if cache.last_dims() != (0, 0) && (doc_w, doc_h) != cache.last_dims() {
         viewport.reset_view();
@@ -241,7 +616,21 @@ pub fn show_canvas_view(
         (g.iso, g.iso_tile_w.max(4) as i32)
     };
 
-    if !space_down && !ui.modal_blocking {
+    if active_tool == ToolKind::Text && !space_down && !ui.modal_blocking {
+        let (px, py) = screen_to_pixel_unclamped(mx, my, canvas_x, canvas_y, zoom);
+        text_tool.handle_pointer(
+            shared_state,
+            ui.input,
+            ui.focused_input,
+            px,
+            py,
+            hovered && canvas_rect.contains(ui.input.mouse_x, ui.input.mouse_y),
+        );
+    } else if active_tool != ToolKind::Text && !space_down && !ui.modal_blocking {
+        if text_tool.is_editing() {
+            text_tool.finish(shared_state);
+            *ui.focused_input = None;
+        }
         if ui.input.left_pressed && hovered {
             if let Some((px, py)) = hover_raw {
                 if active_tool == ToolKind::Eyedropper && ui.input.left_down {
@@ -630,6 +1019,28 @@ pub fn show_canvas_view(
         }
     }
 
+    if active_tool == ToolKind::Text {
+        if let Some(edit) = text_tool.edit.as_ref() {
+            let object = &edit.object;
+            let (bx, by, bw, bh) = object.bounds();
+            let x0 = (canvas_x + bx as f32 * zoom).floor() as i32;
+            let y0 = (canvas_y + by as f32 * zoom).floor() as i32;
+            let x1 = (canvas_x + (bx + bw) as f32 * zoom).ceil() as i32;
+            let y1 = (canvas_y + (by + bh) as f32 * zoom).ceil() as i32;
+            if bw > 0 && bh > 0 {
+                ui.buf.stroke_rect(Rect::new(x0, y0, x1 - x0, y1 - y0), th.accent);
+            }
+            if (ui.start_time.elapsed().as_millis() / 450) % 2 == 0 {
+                let (cx, cy) = cursor_position(object, edit.cursor);
+                let sx = (canvas_x + cx as f32 * zoom).floor() as i32;
+                let sy = (canvas_y + cy as f32 * zoom).floor() as i32;
+                let ex = (canvas_x + (cx + object.scale_length(1)) as f32 * zoom).ceil() as i32;
+                let ey = (canvas_y + (cy + object.scale_length(object.glyph_height())) as f32 * zoom).ceil() as i32;
+                ui.buf.fill_rect(Rect::new(sx, sy, (ex - sx).max(1), (ey - sy).max(1)), th.accent);
+            }
+        }
+    }
+
     ui.buf.set_clip(prev_clip);
     output
 }
@@ -651,6 +1062,7 @@ mod tests {
         active_slider: Option<&'static str>,
         shared_state: SharedStudioState,
         tool_ctrl: ToolController,
+        text_tool: TextToolState,
         viewport: CanvasViewportState,
         cache: CanvasCache,
         avail_rect: Rect,
@@ -675,6 +1087,7 @@ mod tests {
                 active_slider: None,
                 shared_state,
                 tool_ctrl: ToolController::new(),
+                text_tool: TextToolState::default(),
                 viewport,
                 cache: CanvasCache::new(),
                 avail_rect: Rect::new(20, 20, 200, 160),
@@ -699,6 +1112,7 @@ mod tests {
                 &self.shared_state,
                 &mut self.tool_ctrl,
                 tool,
+                &mut self.text_tool,
                 &mut self.viewport,
                 &mut self.cache,
             )

@@ -4,6 +4,10 @@ pub const GLYPH_W: i32 = 5;
 pub const GLYPH_H: i32 = 7;
 pub const CHAR_ADVANCE: i32 = 6;
 pub const LINE_HEIGHT: i32 = 9;
+pub const COMPACT_GLYPH_W: i32 = 3;
+pub const COMPACT_GLYPH_H: i32 = 5;
+pub const COMPACT_CHAR_ADVANCE: i32 = 4;
+pub const COMPACT_LINE_HEIGHT: i32 = 6;
 
 // 5x7 crisp bitmap pixel font (MSB of low 5 bits = left column).
 fn glyph_rows(ch: char) -> [u8; 7] {
@@ -108,6 +112,24 @@ fn glyph_rows(ch: char) -> [u8; 7] {
     }
 }
 
+fn compact_glyph_rows(ch: char) -> [u8; 5] {
+    let source = glyph_rows(ch);
+    let x_groups = [(0, 2), (2, 3), (3, 5)];
+    let y_groups = [(0, 1), (1, 3), (3, 4), (4, 6), (6, 7)];
+    let mut rows = [0; 5];
+    for (dy, (y0, y1)) in y_groups.iter().copied().enumerate() {
+        for (dx, (x0, x1)) in x_groups.iter().copied().enumerate() {
+            let filled = (y0..y1).any(|sy| {
+                (x0..x1).any(|sx| (source[sy] & (1 << (4 - sx))) != 0)
+            });
+            if filled {
+                rows[dy] |= 1 << (2 - dx);
+            }
+        }
+    }
+    rows
+}
+
 pub fn measure_text(text: &str) -> i32 {
     let count = text.chars().count() as i32;
     if count == 0 {
@@ -132,5 +154,23 @@ where
             }
         }
         cx += CHAR_ADVANCE;
+    }
+}
+
+pub fn draw_compact_text_into<F>(x: i32, y: i32, text: &str, color: RgbaColor, mut put_pixel: F)
+where
+    F: FnMut(i32, i32, RgbaColor),
+{
+    let mut cx = x;
+    for ch in text.chars() {
+        let rows = compact_glyph_rows(ch);
+        for (ry, row_bits) in rows.iter().enumerate() {
+            for rx in 0..COMPACT_GLYPH_W {
+                if (row_bits & (1 << (2 - rx))) != 0 {
+                    put_pixel(cx + rx, y + ry as i32, color);
+                }
+            }
+        }
+        cx += COMPACT_CHAR_ADVANCE;
     }
 }

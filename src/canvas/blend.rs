@@ -158,6 +158,21 @@ impl BlendMode {
 }
 
 impl super::StudioState {
+    /// Set a layer's opacity on every frame as one undo step. No-op if unchanged.
+    pub fn apply_set_layer_opacity(&mut self, idx: usize, opacity: u8) -> Result<(), String> {
+        let unchanged = self.doc.frames.iter().all(|frame| {
+            frame.layers.get(idx).is_some_and(|layer| layer.opacity == opacity)
+        });
+        if unchanged {
+            return Ok(());
+        }
+        let snapshot = self.doc.clone();
+        self.doc.set_layer_opacity(idx, opacity)?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
     /// Set a layer's blend mode as one undo step. No-op if unchanged.
     pub fn apply_set_layer_blend(&mut self, idx: usize, mode: BlendMode) -> Result<(), String> {
         let current = self.doc.frames[0].layers.get(idx).map(|l| l.blend);

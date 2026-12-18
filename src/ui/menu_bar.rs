@@ -70,6 +70,7 @@ pub enum MenuAction {
     IsoTile32,
     MergeDown,
     Flatten,
+    RasterizeText,
     CropToSelection,
     Autocrop,
     ReplaceColor,
@@ -116,6 +117,7 @@ pub struct MenuContext {
     pub iso_tile_w: u32,
     /// The active layer has a pixel layer below it that can take a merge.
     pub can_merge_down: bool,
+    pub text_layer: bool,
     pub can_move_layer_up: bool,
     pub can_move_layer_down: bool,
     /// The sprite has tilemap layers and the selection doesn't start on their grid.
@@ -271,13 +273,14 @@ fn menus(c: &MenuContext, mods: &[ModMenuEntry]) -> Vec<(&'static str, Vec<Entry
                 check("Lock Layer", "", ToggleLayerLock, e, c.layer_locked),
                 Entry::Sep,
                 item("New Tilemap Layer...", "", NewTilemapLayer, e),
-                item("Convert to Tilemap...", "", ConvertToTilemap, e && !c.tile_layer),
+                item("Convert to Tilemap...", "", ConvertToTilemap, e && !c.tile_layer && !c.text_layer),
                 Entry::Sep,
-                item("Flip Horizontal", "", FlipLayerH, e && !c.tile_layer),
-                item("Flip Vertical", "", FlipLayerV, e && !c.tile_layer),
+                item("Flip Horizontal", "", FlipLayerH, e && !c.tile_layer && !c.text_layer),
+                item("Flip Vertical", "", FlipLayerV, e && !c.tile_layer && !c.text_layer),
                 Entry::Sep,
                 item("Merge Down", "", MergeDown, e && c.can_merge_down),
                 item("Flatten", "", Flatten, e && c.many_layers),
+                item("Convert Text to Pixels", "", RasterizeText, e && c.text_layer),
             ],
         ),
         (

@@ -1,12 +1,21 @@
 use crate::canvas::{
-    parse_hex_color, RgbaColor, SharedStudioState, ToolController, ToolKind,
+    parse_hex_color, RgbaColor, SharedStudioState, TextFont, ToolController, ToolKind,
 };
 
 use super::pixui::{PixUi, Rect};
 use super::skin::IconKind;
 use super::{CanvasViewportState, ExportModalState, NewCanvasModalState};
 
-/// Vertical tool strip down the left edge, grouped: paint, shapes, selection.
+fn format_text_scale(scale_tenths: u16) -> String {
+    format!("{}.{:01}", scale_tenths / 10, scale_tenths % 10)
+}
+
+fn parse_text_scale(value: &str) -> Option<u16> {
+    let scale = value.trim().parse::<f32>().ok()?;
+    scale.is_finite().then_some((scale.clamp(0.1, 8.0) * 10.0).round() as u16)
+}
+
+/// Vertical tool strip down the left edge, grouped: paint, shapes, selection, text.
 pub fn show_tool_column(
     ui: &mut PixUi<'_>,
     rect: Rect,
@@ -14,7 +23,7 @@ pub fn show_tool_column(
     hotkeys: &crate::prefs::ToolHotkeys,
 ) {
     ui.panel(rect);
-    let groups: [&[(ToolKind, IconKind, &str, &str)]; 3] = [
+    let groups: [&[(ToolKind, IconKind, &str, &str)]; 4] = [
         &[
             (ToolKind::Pencil, IconKind::Pencil, "Pencil", ""),
             (ToolKind::Eraser, IconKind::Eraser, "Eraser", ""),
@@ -34,6 +43,7 @@ pub fn show_tool_column(
             (ToolKind::MagicWand, IconKind::MagicWand, "Magic Wand", "  Shift: add, Ctrl: subtract"),
             (ToolKind::Lasso, IconKind::Lasso, "Lasso", "  Shift: add, Ctrl: subtract"),
         ],
+        &[(ToolKind::Text, IconKind::Text, "Text", "  Click to type; click existing text to edit; drag to move\n  Choose 5x7 or compact 3x5 in the toolbar; Enter adds a line")],
     ];
     let size = rect.w - 6;
     let x = rect.x + 3;
@@ -66,6 +76,7 @@ pub fn show_toolbar(
     shared_state: &SharedStudioState,
     tool_ctrl: &mut ToolController,
     active_tool: &mut ToolKind,
+    text_tool: &mut super::canvas_view::TextToolState,
     viewport: &mut CanvasViewportState,
     ui_scale: &mut u32,
     primary_hex_buf: &mut String,
@@ -92,6 +103,7 @@ pub fn show_toolbar(
         mirror_y,
         tile_layer,
         iso,
+        text_layer,
     ) = {
         let guard = shared_state.lock().expect("studio state lock");
         (
@@ -111,6 +123,7 @@ pub fn show_toolbar(
             guard.mirror_y,
             guard.doc.is_tile_layer(),
             guard.iso,
+            guard.doc.active_layer_ref().text.is_some(),
         )
     };
 
@@ -172,6 +185,8 @@ pub fn show_toolbar(
         can_undo,
         Some("Undo (Ctrl+Z)"),
     ) {
+        text_tool.finish(shared_state);
+        *ui.focused_input = None;
         tool_ctrl.abort_stroke();
         let mut guard = shared_state.lock().expect("studio state lock");
         guard.undo();
@@ -186,6 +201,8 @@ pub fn show_toolbar(
         can_redo,
         Some("Redo (Ctrl+Y)"),
     ) {
+        text_tool.finish(shared_state);
+        *ui.focused_input = None;
         tool_ctrl.abort_stroke();
         let mut guard = shared_state.lock().expect("studio state lock");
         guard.redo();
@@ -368,6 +385,57 @@ pub fn show_toolbar(
             x += 18;
         }
         x += 1;
+    } else if *active_tool == ToolKind::Text {
+        let scale_tenths = shared_state.lock().expect("studio state lock").doc.active_layer_ref().text.as_ref()
+            .map_or(text_tool.default_scale_tenths, crate::canvas::TextObject::scale_tenths);
+        let font = shared_state.lock().expect("studio state lock").doc.active_layer_ref().text.as_ref()
+            .map_or(text_tool.default_font, |text| text.font);
+        let scale_input_focused = *ui.focused_input == Some("text_scale");
+        if !scale_input_focused && !text_tool.scale_input_dirty {
+            text_tool.scale_input = format_text_scale(scale_tenths);
+        }
+        let scale_rect = Rect::new(x, y, 34, h);
+        let scale_response = ui.text_input("text_scale", scale_rect, &mut text_tool.scale_input, "1.0", 4);
+        text_tool.scale_input_dirty |= scale_response.changed;
+        if ui.hovered(scale_rect) {
+            ui.set_tooltip("Bitmap text size from 0.1x to 8.0x; use 3x5 for smaller readable text");
+        }
+        if scale_response.committed || (text_tool.scale_input_dirty && !scale_response.focused) {
+            if let Some(value) = parse_text_scale(&text_tool.scale_input) {
+                text_tool.set_scale_tenths(shared_state, value);
+            } else {
+                text_tool.scale_input = format_text_scale(scale_tenths);
+            }
+            text_tool.scale_input_dirty = false;
+        }
+        if ui.button(Rect::new(x + 36, y, 14, h), "-", None, false, scale_tenths > 1, Some("Smaller bitmap text (0.1 steps)")) {
+            text_tool.adjust_scale(shared_state, -1);
+        }
+        if ui.button(Rect::new(x + 51, y, 14, h), "+", None, false, scale_tenths < 80, Some("Larger bitmap text (0.1 steps)")) {
+            text_tool.adjust_scale(shared_state, 1);
+        }
+        let compact = font == TextFont::Compact;
+        let font_label = if compact { "3x5" } else { "5x7" };
+        if ui.button(
+            Rect::new(x + 68, y, 32, h),
+            font_label,
+            None,
+            compact,
+            true,
+            Some(if compact { "Switch to the standard 5x7 bitmap font" } else { "Switch to the compact 3x5 bitmap font" }),
+        ) {
+            text_tool.set_font(shared_state, if compact { TextFont::Standard } else { TextFont::Compact });
+        }
+        x += 101;
+        if text_layer && ui.button(Rect::new(x, y, 52, h), "To Pixels", None, false, true, Some("Rasterize this text layer so pixel tools can edit it")) {
+            text_tool.finish(shared_state);
+            let result = shared_state.lock().expect("studio state lock").apply_rasterize_text_layer();
+            if result.is_ok() {
+                *active_tool = ToolKind::Pencil;
+                *ui.focused_input = None;
+            }
+        }
+        if text_layer { x += 54; }
     }
 
     if x != ctx_start {
@@ -442,6 +510,8 @@ pub fn show_toolbar(
             true,
             Some("New / Resize Canvas"),
         ) {
+            text_tool.finish(shared_state);
+            *ui.focused_input = None;
             new_canvas_modal.width_input = doc_w.to_string();
             new_canvas_modal.height_input = doc_h.to_string();
             new_canvas_modal.error = None;
@@ -455,6 +525,8 @@ pub fn show_toolbar(
             true,
             Some("Export PNG / Sprite Sheet"),
         ) {
+            text_tool.finish(shared_state);
+            *ui.focused_input = None;
             export_modal.status = None;
             export_modal.open = true;
         }

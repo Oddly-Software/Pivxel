@@ -28,7 +28,7 @@ pub use document::{
     MIN_CANVAS_SIZE,
 };
 pub use history::{History, MAX_HISTORY};
-pub use layer::{blend_over, Frame, Layer};
+pub use layer::{blend_over, Frame, Layer, TextFont, TextObject};
 pub use palette::{parse_hex_color, Palette, PaletteFormat, RgbaColor};
 pub use tools::{bresenham_line, brush_bounds, brush_offsets, sample_eyedropper, ToolController, ToolKind};
 pub use transform::Transform;
@@ -295,6 +295,14 @@ impl StudioState {
         Ok(msg)
     }
 
+    pub fn apply_rasterize_text_layer(&mut self) -> Result<(), String> {
+        let snapshot = self.doc.clone();
+        self.doc.rasterize_active_text_layer()?;
+        self.history.push(snapshot);
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn apply_merge_layer_down(&mut self) -> Result<String, String> {
         let snapshot = self.doc.clone();
         let msg = self.doc.merge_layer_down()?;
@@ -372,6 +380,9 @@ impl StudioState {
     where
         F: FnOnce(&mut CanvasDocument) -> Result<u32, String>,
     {
+        if self.doc.active_layer_ref().text.is_some() {
+            return Err("Convert the active text layer to pixels before editing it".into());
+        }
         let snapshot = self.doc.clone();
         match f(&mut self.doc) {
             Ok(0) => {

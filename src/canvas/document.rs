@@ -161,6 +161,15 @@ impl CanvasDocument {
         &mut self.frames[self.active_frame].layers[self.active_layer]
     }
 
+    /// Drop the editable text metadata while keeping its rendered pixels.
+    pub fn rasterize_active_text_layer(&mut self) -> Result<(), String> {
+        let layer = self.active_layer_mut();
+        if layer.text.take().is_none() {
+            return Err("The active layer is not an editable text layer".into());
+        }
+        Ok(())
+    }
+
     pub fn in_bounds(&self, x: i32, y: i32) -> bool {
         x >= 0 && y >= 0 && x < self.width as i32 && y < self.height as i32
     }
@@ -206,11 +215,16 @@ impl CanvasDocument {
         if mode == ColorMode::Rgba {
             return;
         }
+        let (width, height) = (self.width, self.height);
         let mut frames = std::mem::take(&mut self.frames);
         for frame in &mut frames {
             for layer in &mut frame.layers {
                 for p in layer.pixels.iter_mut() {
                     *p = self.constrain(*p);
+                }
+                if let Some(text) = layer.text.as_mut() {
+                    text.color = self.constrain(text.color);
+                    layer.pixels = text.rasterize(width, height);
                 }
             }
         }
@@ -225,7 +239,7 @@ impl CanvasDocument {
     }
 
     pub fn set_pixel(&mut self, x: i32, y: i32, color: RgbaColor) -> bool {
-        if !self.in_bounds(x, y) || self.is_tile_layer() {
+        if !self.in_bounds(x, y) || self.is_tile_layer() || self.active_layer_ref().text.is_some() {
             return false;
         }
         let color = self.constrain(color);
@@ -235,7 +249,7 @@ impl CanvasDocument {
     }
 
     pub fn fill_rect(&mut self, x: i32, y: i32, w: u32, h: u32, color: RgbaColor) -> u32 {
-        if self.is_tile_layer() {
+        if self.is_tile_layer() || self.active_layer_ref().text.is_some() {
             return 0;
         }
         let color = self.constrain(color);
@@ -271,8 +285,8 @@ impl CanvasDocument {
             ));
         }
 
-        if self.is_tile_layer() {
-            return Err("Tilemap layers are painted with tiles, not pixels".into());
+        if self.is_tile_layer() || self.active_layer_ref().text.is_some() {
+            return Err("Convert the active special layer to pixels before painting".into());
         }
         let color = self.constrain(color);
         let width = self.width;
@@ -552,6 +566,7 @@ impl CanvasDocument {
                 let t = if show_top { with_opacity(src, top.opacity) } else { RgbaColor::TRANSPARENT };
                 *dst = self.constrain(blend_pixel(b, t, top.blend));
             }
+            below.text = None;
             below.opacity = 255;
             below.visible = !both_hidden;
         }
@@ -571,6 +586,7 @@ impl CanvasDocument {
                 locked: l.locked,
                 blend: l.blend,
                 tiles: l.tiles.as_ref().map(|g| super::tilemap::TileGrid::new(g.cols, g.rows)),
+                text: None,
                 pixels: vec![
                     RgbaColor::TRANSPARENT;
                     (self.width as usize).saturating_mul(self.height as usize)

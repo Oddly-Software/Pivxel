@@ -245,5 +245,6 @@ pub fn tool_label(tool: ToolKind) -> &'static str {
         ToolKind::MagicWand => "Magic Wand",
         ToolKind::Lasso => "Lasso",
         ToolKind::Gradient => "Gradient",
+        ToolKind::Text => "Text",
     }
 }

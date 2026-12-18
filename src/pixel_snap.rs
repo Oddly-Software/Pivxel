@@ -125,7 +125,7 @@ pub fn build_document(img: &SnapImage, width: u32, height: u32, max_colors: usiz
     let mut doc = CanvasDocument::new_canvas(width, height, RgbaColor::TRANSPARENT)?;
     doc.palette = Palette { colors: palette };
     doc.frames[0] = Frame {
-        layers: vec![Layer { name: "Snapped artwork".into(), visible: true, pixels, opacity: 255, locked: false, blend: Default::default(), tiles: None }],
+        layers: vec![Layer { name: "Snapped artwork".into(), visible: true, pixels, opacity: 255, locked: false, blend: Default::default(), tiles: None, text: None }],
         duration_ms: None,
     };
     Ok(doc)

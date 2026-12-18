@@ -18,10 +18,10 @@ pub fn show_layers_panel(
     let (layers, active_layer) = {
         let guard = shared_state.lock().expect("studio state lock");
         let frame = &guard.doc.frames[guard.doc.active_frame];
-        let info: Vec<(String, bool, bool, u8, bool)> = frame
+        let info: Vec<(String, bool, bool, u8, bool, bool)> = frame
             .layers
             .iter()
-            .map(|l| (l.name.clone(), l.visible, l.locked, l.opacity, l.tiles.is_some()))
+            .map(|l| (l.name.clone(), l.visible, l.locked, l.opacity, l.tiles.is_some(), l.text.is_some()))
             .collect();
         (info, guard.doc.active_layer)
     };
@@ -98,7 +98,7 @@ pub fn show_layers_panel(
     let mut lock_name: Option<String> = None;
 
     // Render top-most layer at the top of the stack.
-    for (row_idx, (idx, (name, visible, locked, _, is_tiles))) in layers.iter().enumerate().rev().enumerate() {
+    for (row_idx, (idx, (name, visible, locked, _, is_tiles, is_text))) in layers.iter().enumerate().rev().enumerate() {
         let is_active = idx == active_layer;
         let iy = inner.y + (row_idx as i32) * (item_h + 2) - *scroll_y;
         if iy + item_h < inner.y || iy > inner.bottom() {
@@ -145,6 +145,9 @@ pub fn show_layers_panel(
             ui.buf.stroke_rect(Rect::new(bx, by, 7, 7), col);
             ui.buf.fill_rect(Rect::new(bx + 3, by, 1, 7), col);
             ui.buf.fill_rect(Rect::new(bx, by + 3, 7, 1), col);
+        } else if *is_text {
+            let col = if is_active { th.text_dark } else { th.text_dim };
+            ui.buf.draw_text(name_rect.right() - 8, iy + (item_h - 7) / 2, "T", col);
         }
     }
 
@@ -153,7 +156,7 @@ pub fn show_layers_panel(
     // Opacity of the active layer
     let op_y = well.bottom() + 4;
     ui.buf.draw_text(rect.x + 6, op_y + 4, "Op", th.text);
-    if let Some((_, _, _, opacity, _)) = layers.get(active_layer) {
+    if let Some((_, _, _, opacity, _, _)) = layers.get(active_layer) {
         let mut pct = (*opacity as u32 * 100 + 127) / 255;
         let blend_w = 24;
         let slider_rect = Rect::new(rect.x + 20, op_y, rect.w - 52 - blend_w, 15);

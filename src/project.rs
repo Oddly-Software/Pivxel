@@ -25,6 +25,8 @@ struct PvxLayerMeta {
     blend: BlendMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tiles: Option<crate::canvas::tilemap::TileGrid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<crate::canvas::TextObject>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,6 +89,7 @@ pub fn encode_binary_project(doc: &CanvasDocument) -> Result<Vec<u8>, String> {
                         locked: l.locked,
                         blend: l.blend,
                         tiles: l.tiles.clone(),
+                        text: l.text.clone(),
                     })
                     .collect(),
             })
@@ -181,6 +184,7 @@ pub fn decode_binary_project(bytes: &[u8]) -> Result<CanvasDocument, String> {
                 locked: lm.locked,
                 blend: lm.blend,
                 tiles: lm.tiles,
+                text: lm.text,
             });
         }
         frames.push(Frame { layers, duration_ms: fm.duration_ms });
@@ -226,6 +230,14 @@ pub fn normalize(doc: &mut CanvasDocument) {
     doc.fps = doc.fps.clamp(1, 24);
     if doc.palette.colors.is_empty() {
         doc.palette = Palette::default();
+    }
+    let (width, height) = (doc.width, doc.height);
+    for layer in doc.frames.iter_mut().flat_map(|f| f.layers.iter_mut()) {
+        if let Some(text) = layer.text.as_mut() {
+            text.scale = text.scale.clamp(1, 8);
+            text.scale_tenths = text.scale_tenths.map(|scale| scale.clamp(1, 80));
+            layer.pixels = text.rasterize(width, height);
+        }
     }
     doc.normalize_tilemaps();
     doc.normalize_tags();

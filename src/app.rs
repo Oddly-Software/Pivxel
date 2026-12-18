@@ -130,6 +130,7 @@ pub struct PivxelApp {
     pub shared_state: SharedStudioState,
     pub tool_ctrl: ToolController,
     pub active_tool: ToolKind,
+    text_tool: crate::ui::canvas_view::TextToolState,
     pub viewport: CanvasViewportState,
     pub playback: PlaybackState,
     pub new_canvas_modal: NewCanvasModalState,
@@ -228,6 +229,7 @@ impl PivxelApp {
             shared_state,
             tool_ctrl: ToolController::new(),
             active_tool: ToolKind::Pencil,
+            text_tool: Default::default(),
             viewport: CanvasViewportState::default(),
             playback: PlaybackState::default(),
             new_canvas_modal: NewCanvasModalState::default(),
@@ -440,6 +442,7 @@ impl PivxelApp {
 
     /// Save the open project every few minutes when autosave is on.
     fn autosave_tick(&mut self) {
+        if self.text_tool.is_editing() { return; }
         let mins = self.prefs.autosave_minutes;
         if mins == 0 || self.last_autosave.elapsed().as_secs() < mins as u64 * 60 {
             return;
@@ -475,7 +478,7 @@ impl PivxelApp {
             onion: self.viewport.onion_skin,
             layer_locked: g.doc.active_layer_ref().locked,
             tile_layer: g.doc.is_tile_layer(),
-            can_transform: !g.doc.is_tile_layer() && !g.doc.active_layer_ref().locked,
+            can_transform: !g.doc.is_tile_layer() && !g.doc.active_layer_ref().locked && g.doc.active_layer_ref().text.is_none(),
             mirror_x: g.mirror_x,
             mirror_y: g.mirror_y,
             iso: g.iso,
@@ -484,6 +487,7 @@ impl PivxelApp {
                 let (layers, i) = (&g.doc.frames[0].layers, g.doc.active_layer);
                 i > 0 && layers[i].tiles.is_none() && layers[i - 1].tiles.is_none() && !layers[i - 1].locked
             },
+            text_layer: g.doc.active_layer_ref().text.is_some(),
             can_move_layer_up: g.doc.active_layer + 1 < g.doc.frames[0].layers.len(),
             can_move_layer_down: g.doc.active_layer > 0,
             crop_off_tile_grid: match (g.doc.tile_grid_step(), g.selection.as_ref().and_then(|s| s.clamped(g.doc.width, g.doc.height))) {
@@ -775,6 +779,7 @@ impl PivxelApp {
 
     fn perform_menu(&mut self, action: MenuAction) {
         use MenuAction::*;
+        self.finish_text_edit();
         let state = self.shared_state.clone();
         match action {
             NewSprite => self.open_new_sprite_dialog(),
@@ -988,6 +993,14 @@ impl PivxelApp {
                 // Picking a tile size implies you want to see the grid.
                 g.iso = true;
             }
+            RasterizeText => {
+                self.tool_ctrl.abort_stroke();
+                let result = state.lock().expect("studio state lock").apply_rasterize_text_layer();
+                self.active_tool = ToolKind::Pencil;
+                self.focused_input = None;
+                self.canvas_cache.clear_interaction();
+                self.set_notice(result.map(|_| "Converted text layer to pixels".to_string()));
+            }
             MergeDown | Flatten | CropToSelection | Autocrop | ReverseFrames => {
                 self.tool_ctrl.abort_stroke();
                 let range = self.tag_modal.range_anchor;
@@ -1111,6 +1124,7 @@ impl PivxelApp {
                                     locked: l.locked,
                                     blend: l.blend,
                                     tiles: l.tiles.as_ref().map(|t| crate::canvas::tilemap::TileGrid::new(t.cols, t.rows)),
+                                    text: None,
                                 })
                                 .collect();
                             for _ in cur..target {
@@ -1151,6 +1165,12 @@ impl PivxelApp {
         }
     }
 
+    fn finish_text_edit(&mut self) {
+        if self.text_tool.finish(&self.shared_state) {
+            self.focused_input = None;
+        }
+    }
+
     /// Replace the sprite with one made by File > Import Sprite Sheet.
     fn install_imported_sheet(&mut self, doc: CanvasDocument, msg: String) {
         self.tool_ctrl.abort_stroke();
@@ -1169,6 +1189,30 @@ impl PivxelApp {
     }
 
     fn handle_shortcuts(&mut self) {
+        if let Some((frame, layer)) = self.text_tool.target() {
+            let selection_changed = {
+                let g = self.shared_state.lock().expect("studio state lock");
+                g.doc.active_frame != frame || g.doc.active_layer != layer
+            };
+            if selection_changed { self.finish_text_edit(); }
+        }
+        if self.text_tool.is_editing() {
+            let command = self.input.ctrl && self.input.keys_pressed.iter().any(|key| {
+                match key {
+                    SimpleKey::Char(c) => matches!(*c, 's' | 'e' | 'z' | 'y' | 'n' | 'o'),
+                    _ => false,
+                }
+            });
+            if command {
+                self.finish_text_edit();
+            } else {
+                self.text_tool.handle_keyboard(&self.shared_state, &self.input);
+                if self.input.key_pressed(SimpleKey::Escape) {
+                    self.focused_input = None;
+                }
+                return;
+            }
+        }
         if self.focused_input.is_some() || self.new_canvas_modal.open || self.export_modal.open || self.prefs_modal.open || self.tile_dialogs.any_open() || self.tilemap_modal.open || self.transform_modal.open || self.tag_modal.open || self.replace_color_modal.open || self.pixel_snap_modal.open || self.sheet_import.open || self.outline_modal.open || self.shade_modal.open || self.remap_modal.open || self.hotkeys_modal.open {
             if self.input.key_pressed(SimpleKey::Escape) {
                 if self.focused_input.is_some() {
@@ -1217,7 +1261,7 @@ impl PivxelApp {
                         '0' => MenuAction::FitView,
                         _ => MenuAction::ZoomIn,
                     });
-                } else                 if cmd && matches!(lower, 'n' | 'o' | 's' | 'e') {
+                } else if cmd && matches!(lower, 'n' | 'o' | 's' | 'e') {
                     self.menu.open = None;
                     self.perform_menu(match lower {
                         'n' => MenuAction::NewSprite,
@@ -1431,6 +1475,7 @@ impl PivxelApp {
                 &mut self.tool_ctrl,
                 // Hold Alt to pick a color with any tool.
                 if self.input.alt { ToolKind::Eyedropper } else { self.active_tool },
+                &mut self.text_tool,
                 &mut self.viewport,
                 &mut self.canvas_cache,
             );
@@ -1528,6 +1573,7 @@ impl PivxelApp {
                     &self.shared_state,
                     &mut self.tool_ctrl,
                     &mut self.active_tool,
+                    &mut self.text_tool,
                     &mut self.viewport,
                     &mut self.ui_scale,
                     &mut self.primary_hex_buf,
@@ -1764,6 +1810,7 @@ impl PivxelApp {
             self.input.end_frame();
             self.input.begin_frame();
             if after_panels.active_tool != before_panels.active_tool {
+                self.finish_text_edit();
                 self.canvas_cache.clear_interaction();
             }
             if after_panels.ui_scale != before_panels.ui_scale {
@@ -1812,6 +1859,7 @@ impl PivxelApp {
     }
 
     fn handle_focus_lost(&mut self) {
+        self.finish_text_edit();
         if self.tool_ctrl.is_stroke_active() {
             let mut guard = self.shared_state.lock().expect("studio state lock");
             self.tool_ctrl.end_stroke(&mut guard);

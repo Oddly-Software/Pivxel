@@ -49,6 +49,7 @@ struct LayerInfo {
     name: String,
     visible: bool,
     active: bool,
+    opacity: f64,
     blend_mode: &'static str,
 }
 
@@ -105,6 +106,7 @@ pub fn tool_definitions() -> Value {
         list.extend(super::select::definitions());
         list.extend(super::sheets::definitions());
         list.extend(super::render::definitions());
+        list.extend(super::text::definitions());
     }
     tools
 }
@@ -619,6 +621,7 @@ fn handle_tools_call(
         "save_project" => call_save_project(args, state),
         "load_project" => call_load_project(args, state),
         "get_canvas_state" => call_get_canvas_state(args, state),
+        "set_text" => super::text::dispatch(tool_name, args, state).expect("text tool"),
         "merge_down" | "flatten" | "crop" | "autocrop" | "reverse_frames" => {
             super::sprite_ops::dispatch(tool_name, args, state).expect("sprite_ops tool")
         }
@@ -1059,6 +1062,7 @@ fn call_get_canvas_state(
             name: l.name.clone(),
             visible: l.visible,
             active: index == doc.active_layer,
+            opacity: l.opacity as f64 / 255.0,
             blend_mode: l.blend.id(),
         })
         .collect();

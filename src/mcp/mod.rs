@@ -5,6 +5,7 @@ mod sprite_ops;
 mod select;
 mod sheets;
 mod render;
+mod text;
 pub mod bridge;
 pub mod handlers;
 pub mod protocol;

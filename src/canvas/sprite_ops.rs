@@ -85,6 +85,11 @@ impl CanvasDocument {
                     next.extend_from_slice(&layer.pixels[start..start + r.w as usize]);
                 }
                 layer.pixels = next;
+                if let Some(text) = layer.text.as_mut() {
+                    text.x -= r.x;
+                    text.y -= r.y;
+                    layer.pixels = text.rasterize(r.w, r.h);
+                }
                 if let (Some(grid), Some((tw, th))) = (layer.tiles.as_mut(), step) {
                     let (dc, dr) = (r.x as u32 / tw, r.y as u32 / th);
                     let mut moved = TileGrid::new(grid.cols.saturating_sub(dc), grid.rows.saturating_sub(dr));
