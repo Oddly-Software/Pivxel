@@ -18,7 +18,8 @@ use crate::ui::home::{show_home, show_tab_bar, HomeAction, HomeContext, TabActio
 use crate::ui::layout::*;
 use crate::ui::menu_bar::{show_menu_bar, MenuAction, MenuContext, MenuState};
 use crate::ui::new_sprite::{show_new_sprite_modal, NewSpriteOutcome};
-use crate::mcp::McpHttpServerHandle;
+use crate::mcp::{DocRegistry, McpHttpServerHandle};
+use crate::ui::agents::{show_agents, AgentAction, AgentGalleryState};
 use crate::ui::canvas_view::{show_canvas_view, CanvasCache};
 use crate::ui::export_modal::show_export_modal;
 use crate::ui::pixel_snap_modal::PixelSnapModalState;
@@ -122,6 +123,9 @@ impl UiConvergenceSnapshot {
 
 pub struct PivxelApp {
     pub shared_state: SharedStudioState,
+    /// Named agent documents (MCP `doc` argument); `main.rs` swaps in the one the server uses.
+    pub docs: std::sync::Arc<DocRegistry>,
+    agents: AgentGalleryState,
     pub tool_ctrl: ToolController,
     pub active_tool: ToolKind,
     pub viewport: CanvasViewportState,
@@ -174,6 +178,8 @@ pub struct PivxelApp {
     /// Document as last saved/opened; compared to detect unsaved changes.
     saved_doc: Option<CanvasDocument>,
     dirty_cache: (u64, bool),
+    /// Main canvas revision last seen; an MCP repaint only opens the editor when it moved.
+    last_seen_main_revision: u64,
     notice: Option<Result<String, String>>,
     exit_requested: bool,
     window_title: String,
@@ -207,12 +213,15 @@ impl PivxelApp {
             let guard = shared_state.lock().expect("studio state lock");
             guard.primary_color
         };
+        let initial_revision = shared_state.lock().expect("studio state lock").revision;
         let mcp_port = match &mcp_status {
             McpStatus::Listening(p) => Some(*p),
             _ => None,
         };
 
         Self {
+            docs: DocRegistry::new_shared(shared_state.clone()),
+            agents: AgentGalleryState::default(),
             shared_state,
             tool_ctrl: ToolController::new(),
             active_tool: ToolKind::Pencil,
@@ -262,6 +271,7 @@ impl PivxelApp {
             current_path: None,
             saved_doc: None,
             dirty_cache: (u64::MAX, false),
+            last_seen_main_revision: initial_revision,
             notice: None,
             exit_requested: false,
             window_title: String::new(),
@@ -439,6 +449,26 @@ impl PivxelApp {
             }
             Err(e) => self.set_notice(Err(format!("Autosave failed: {}", e))),
         }
+    }
+
+    /// Copy an agent document into the main editor as one undo step.
+    fn open_agent_copy(&mut self, name: &str) {
+        let Some(src) = self.docs.get(name) else {
+            self.set_notice(Err(format!("Document '{}' is closed", name)));
+            return;
+        };
+        let doc = src.lock().unwrap_or_else(|e| e.into_inner()).doc.clone();
+        {
+            let mut g = self.shared_state.lock().expect("studio state lock");
+            let snapshot = g.doc.clone();
+            g.history.push(snapshot);
+            g.doc = doc;
+            g.selection = None;
+            g.revision += 1;
+        }
+        self.current_path = None;
+        self.view = View::Editor;
+        self.set_notice(Ok(format!("Opened a copy of '{}'", name)));
     }
 
     fn menu_context(&self) -> MenuContext {
@@ -775,6 +805,9 @@ impl PivxelApp {
             ShowHome => {
                 self.home_tab = true;
                 self.view = View::Home;
+            }
+            ShowAgents => {
+                self.view = View::Agents;
             }
             Exit => {
                 if self.confirm_discard() {
@@ -1358,12 +1391,14 @@ impl PivxelApp {
         let before_panels = UiConvergenceSnapshot::capture(self);
         let menu_ctx = self.menu_context();
         let sprite_label = self.sprite_label();
+        let agents_tab = (self.view == View::Agents || !self.docs.is_empty()).then(|| self.docs.len());
 
         let mut menu_action = None;
         let mut palette_action: Option<MenuAction> = None;
 
         let tab_action;
         let mut home_action = None;
+        let mut agent_action = None;
         let mut new_sprite = None;
         let mut saved_prefs = None;
         let mut tilemap_msg = None;
@@ -1446,6 +1481,9 @@ impl PivxelApp {
                     &self.mcp_status,
                     self.notice.as_ref(),
                 );
+            } else if self.view == View::Agents {
+                self.agents.refresh(&self.docs);
+                agent_action = show_agents(&mut ui, home_rect, &mut self.agents);
             } else {
                 home_action = show_home(
                     &mut ui,
@@ -1457,7 +1495,7 @@ impl PivxelApp {
                     },
                 );
             }
-            let tab_action_now = show_tab_bar(&mut ui, tab_rect, self.view, self.home_tab, &sprite_label);
+            let tab_action_now = show_tab_bar(&mut ui, tab_rect, self.view, self.home_tab, &sprite_label, agents_tab);
             tab_action = tab_action_now;
 
             // Menu sits under modals but over everything else.
@@ -1522,6 +1560,7 @@ impl PivxelApp {
             match a {
                 TabAction::ShowHome => self.view = View::Home,
                 TabAction::ShowEditor => self.view = View::Editor,
+                TabAction::ShowAgents => self.view = View::Agents,
                 TabAction::CloseHome => {
                     self.home_tab = false;
                     self.view = View::Editor;
@@ -1530,6 +1569,9 @@ impl PivxelApp {
         }
         if let Some(a) = home_action {
             self.perform_home(a);
+        }
+        if let Some(AgentAction::OpenCopy(name)) = agent_action {
+            self.open_agent_copy(&name);
         }
         if let Some(a) = menu_action {
             self.perform_menu(a);
@@ -1723,6 +1765,11 @@ impl PivxelApp {
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
+        if self.view == View::Editor {
+            // The user sees the main canvas, so its own edits are not news.
+            self.last_seen_main_revision =
+                self.shared_state.lock().expect("studio state lock").revision;
+        }
         let phys = match self.window.as_ref() {
             Some(window) => window.inner_size(),
             None => return,
@@ -1846,8 +1893,13 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
     fn user_event(&mut self, _event_loop: &ActiveEventLoop, event: PivxelEvent) {
         match event {
             PivxelEvent::Repaint => {
-                // An MCP client changed the sprite: show it.
-                self.view = View::Editor;
+                // Agent calls on other documents repaint too; only a change to the
+                // main canvas pulls the user to the editor.
+                let revision = self.shared_state.lock().expect("studio state lock").revision;
+                if main_canvas_changed(self.last_seen_main_revision, revision) {
+                    self.view = View::Editor;
+                }
+                self.last_seen_main_revision = revision;
                 self.request_redraw();
             }
         }
@@ -1995,9 +2047,20 @@ impl ApplicationHandler<PivxelEvent> for PivxelApp {
     }
 }
 
+/// Whether an MCP repaint touched the main canvas (as opposed to another document).
+fn main_canvas_changed(last_seen: u64, current: u64) -> bool {
+    last_seen != current
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_canvas_changed_only_when_revision_moves() {
+        assert!(!main_canvas_changed(5, 5));
+        assert!(main_canvas_changed(5, 6));
+    }
     use crate::canvas::StudioState;
 
     fn make_test_app() -> PivxelApp {

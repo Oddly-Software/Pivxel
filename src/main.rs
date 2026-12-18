@@ -5,7 +5,7 @@ use std::sync::Arc;
 use clap::Parser;
 use pivxel::app::{PivxelApp, PivxelEvent};
 use pivxel::canvas::{RepaintCallback, StudioState};
-use pivxel::mcp::{run_mcp_bridge, run_stdio_server, start_http_server, DEFAULT_MCP_PORT};
+use pivxel::mcp::{DocRegistry, run_mcp_bridge, run_stdio_server, start_http_server, DEFAULT_MCP_PORT};
 use pivxel::prefs::Preferences;
 use pivxel::ui::McpStatus;
 use winit::event_loop::{EventLoop, EventLoopProxy};
@@ -66,6 +66,7 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
     let proxy = event_loop.create_proxy();
 
     let state = StudioState::new_shared();
+    let registry = DocRegistry::new_shared(state.clone());
     let repaint = build_repaint_callback(proxy);
     let prefs = Preferences::load();
 
@@ -73,7 +74,7 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
         (McpStatus::Off, None)
     } else {
         let addr = SocketAddr::from(([127, 0, 0, 1], effective_port(cli.mcp_port, &prefs)));
-        match start_http_server(addr, state.clone(), repaint) {
+        match start_http_server(addr, registry.clone(), repaint) {
             Ok(handle) => {
                 eprintln!("Pivxel MCP listening on http://127.0.0.1:{}", handle.port);
                 let port = handle.port;
@@ -87,6 +88,7 @@ fn run_gui(cli: &Cli) -> Result<(), String> {
     };
 
     let mut app = PivxelApp::new(state, mcp_status, http_handle);
+    app.docs = registry;
     app.start_on_home();
     event_loop
         .run_app(&mut app)

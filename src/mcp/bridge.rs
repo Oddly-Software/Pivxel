@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn bridge_forwards_to_http_server_and_handles_transport_error() {
-        let state = StudioState::new_shared();
+        let state = crate::mcp::DocRegistry::new_shared(StudioState::new_shared());
         let repaint: RepaintCallback = Arc::new(|| {});
         let mut handle = start_http_server(
             "127.0.0.1:0".parse().unwrap(),

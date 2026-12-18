@@ -14,11 +14,13 @@ use super::McpStatus;
 pub enum View {
     Home,
     Editor,
+    Agents,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TabAction {
     ShowHome,
+    ShowAgents,
     CloseHome,
     ShowEditor,
 }
@@ -71,6 +73,7 @@ pub fn show_tab_bar(
     view: View,
     home_tab: bool,
     sprite_label: &str,
+    agents_tab: Option<usize>,
 ) -> Option<TabAction> {
     let th = ui.theme();
     ui.buf.fill_rect(rect, th.workspace_bg);
@@ -91,6 +94,15 @@ pub fn show_tab_bar(
     let (c, _) = tab(ui, Rect::new(x, rect.y + 1, w, rect.h - 1), sprite_label, None, view == View::Editor, false);
     if c {
         out = Some(TabAction::ShowEditor);
+    }
+    x += w + 2;
+    if let Some(n) = agents_tab {
+        let label = format!("Agents ({})", n);
+        let w = measure_text(&label) + 14;
+        let (c, _) = tab(ui, Rect::new(x, rect.y + 1, w, rect.h - 1), &label, None, view == View::Agents, false);
+        if c {
+            out = Some(TabAction::ShowAgents);
+        }
     }
     out
 }

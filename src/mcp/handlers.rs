@@ -8,6 +8,8 @@ use crate::canvas::{
 };
 use crate::export::export_frame_png_file;
 
+use super::registry::{DocRegistry, AUTO_DOC, MAIN_DOC};
+
 use super::protocol::{
     parse_single_request, JsonRpcResponse, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND,
     PARSE_ERROR,
@@ -105,8 +107,53 @@ pub fn tool_definitions() -> Value {
         list.extend(super::select::definitions());
         list.extend(super::sheets::definitions());
         list.extend(super::render::definitions());
+        for tool in list.iter_mut() {
+            add_doc_property(tool);
+        }
+        list.extend(document_tool_definitions());
     }
     tools
+}
+
+const DOC_DESCRIPTION: &str =
+    "Name of an agent document from create_canvas; omit to use the main window canvas.";
+
+/// Give a tool's input schema the optional `doc` argument.
+fn add_doc_property(tool: &mut Value) {
+    let is_create = tool.get("name").and_then(|n| n.as_str()) == Some("create_canvas");
+    let Some(schema) = tool.get_mut("inputSchema").and_then(|v| v.as_object_mut()) else {
+        return;
+    };
+    let props = schema.entry("properties").or_insert_with(|| json!({}));
+    if let Some(props) = props.as_object_mut() {
+        let description = if is_create {
+            "Name for a new agent document (created, or re-created if it exists). Use \"auto\" for a unique name like doc-1; the reply includes the name to pass as doc in later calls. Omit to use the main window canvas."
+        } else {
+            DOC_DESCRIPTION
+        };
+        props.entry("doc").or_insert_with(|| json!({ "type": "string", "description": description }));
+    }
+}
+
+fn document_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "list_documents",
+            "description": "List open agent documents (name, width, height, revision, last tool) plus the main window canvas.",
+            "inputSchema": { "type": "object", "properties": {}, "required": [] }
+        }),
+        json!({
+            "name": "close_document",
+            "description": "Close and discard a named agent document made by create_canvas.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "doc": { "type": "string", "description": "Name of the agent document to close." }
+                },
+                "required": ["doc"]
+            }
+        }),
+    ]
 }
 
 fn base_tool_definitions() -> Value {
@@ -331,7 +378,7 @@ fn base_tool_definitions() -> Value {
 
 pub fn handle_raw_json(
     raw: &str,
-    state: &SharedStudioState,
+    reg: &DocRegistry,
     repaint: Option<&RepaintCallback>,
 ) -> Option<Value> {
     let val: Value = match serde_json::from_str(raw) {
@@ -346,20 +393,20 @@ pub fn handle_raw_json(
             return Some(serde_json::to_value(err).unwrap_or(Value::Null));
         }
     };
-    handle_jsonrpc_value(val, state, repaint)
+    handle_jsonrpc_value(val, reg, repaint)
 }
 
 pub fn handle_jsonrpc_value(
     value: Value,
-    state: &SharedStudioState,
+    reg: &DocRegistry,
     repaint: Option<&RepaintCallback>,
 ) -> Option<Value> {
-    handle_jsonrpc_value_with_outcome(value, state, repaint).response
+    handle_jsonrpc_value_with_outcome(value, reg, repaint).response
 }
 
 pub fn handle_jsonrpc_value_with_outcome(
     value: Value,
-    state: &SharedStudioState,
+    reg: &DocRegistry,
     repaint: Option<&RepaintCallback>,
 ) -> McpCallOutcome {
     match value {
@@ -379,7 +426,7 @@ pub fn handle_jsonrpc_value_with_outcome(
             let mut responses = Vec::new();
             let mut any_mutated = false;
             for item in items {
-                let outcome = handle_single_value(item, state, repaint);
+                let outcome = handle_single_value(item, reg, repaint);
                 if outcome.mutated {
                     any_mutated = true;
                 }
@@ -397,13 +444,13 @@ pub fn handle_jsonrpc_value_with_outcome(
                 mutated: any_mutated,
             }
         }
-        other => handle_single_value(other, state, repaint),
+        other => handle_single_value(other, reg, repaint),
     }
 }
 
 fn handle_single_value(
     value: Value,
-    state: &SharedStudioState,
+    reg: &DocRegistry,
     repaint: Option<&RepaintCallback>,
 ) -> McpCallOutcome {
     let req = match parse_single_request(value) {
@@ -424,7 +471,7 @@ fn handle_single_value(
         "ping" => (Ok(json!({})), false),
         "notifications/initialized" | "notifications/cancelled" => (Ok(Value::Null), false),
         "tools/list" => (Ok(json!({ "tools": tool_definitions() })), false),
-        "tools/call" => match handle_tools_call(req.params.as_ref(), state) {
+        "tools/call" => match handle_tools_call(req.params.as_ref(), reg) {
             Ok((tool_res, did_mutate)) => {
                 if did_mutate {
                     if let Some(cb) = repaint {
@@ -564,9 +611,9 @@ pub(super) fn opt_bool(args: &Map<String, Value>, key: &str, default: bool) -> R
 /// Run one MCP tool directly (used by Lua mods). A tool's text reply comes back
 /// as parsed JSON when it is JSON, otherwise as a string; images are left out.
 /// Tool errors and bad arguments come back as `Err` with the message.
+/// Mods always work on the state they are given; `doc` is ignored.
 pub fn run_tool(name: &str, args: Map<String, Value>, state: &SharedStudioState) -> Result<Value, String> {
-    let params = serde_json::json!({ "name": name, "arguments": Value::Object(args) });
-    let (result, _) = handle_tools_call(Some(&params), state).map_err(|(_, msg)| msg)?;
+    let (result, _) = dispatch_tool(name, &args, state).map_err(|(_, msg)| msg)?;
     let texts: Vec<String> = result.content.into_iter().filter_map(|c| c.text).collect();
     let text = texts.join("\n");
     if result.is_error {
@@ -575,9 +622,18 @@ pub fn run_tool(name: &str, args: Map<String, Value>, state: &SharedStudioState)
     Ok(serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
 }
 
+/// The optional `doc` argument: None when absent or null.
+fn opt_doc(args: &Map<String, Value>) -> Result<Option<&str>, (i64, String)> {
+    match args.get("doc") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.as_str())),
+        Some(_) => Err((INVALID_PARAMS, "Parameter 'doc' must be a string".to_string())),
+    }
+}
+
 fn handle_tools_call(
     params: Option<&Value>,
-    state: &SharedStudioState,
+    reg: &DocRegistry,
 ) -> Result<(ToolCallResult, bool), (i64, String)> {
     let params_obj = params
         .and_then(|v| v.as_object())
@@ -601,7 +657,31 @@ fn handle_tools_call(
     };
 
     match tool_name {
-        "create_canvas" => call_create_canvas(args, state),
+        "list_documents" => return Ok(call_list_documents(reg)),
+        "close_document" => return call_close_document(args, reg),
+        _ => {}
+    }
+
+    let doc = opt_doc(args)?;
+    if tool_name == "create_canvas" {
+        if let Some(name) = doc.filter(|d| *d != MAIN_DOC) {
+            return call_create_canvas_doc(args, reg, name);
+        }
+    }
+    let state = match reg.resolve(doc) {
+        Ok(s) => s,
+        Err(msg) => return Ok((tool_err(msg), false)),
+    };
+    dispatch_tool(tool_name, args, &state)
+}
+
+fn dispatch_tool(
+    tool_name: &str,
+    args: &Map<String, Value>,
+    state: &SharedStudioState,
+) -> Result<(ToolCallResult, bool), (i64, String)> {
+    match tool_name {
+        "create_canvas" => call_create_canvas(args, state, None),
         "set_pixels" => call_set_pixels(args, state),
         "fill_rect" => call_fill_rect(args, state),
         "flood_fill" => call_flood_fill(args, state),
@@ -630,9 +710,77 @@ fn handle_tools_call(
     }
 }
 
+fn call_list_documents(reg: &DocRegistry) -> (ToolCallResult, bool) {
+    let mut docs = Vec::new();
+    for (name, state) in reg.snapshot() {
+        let g = state.lock().unwrap_or_else(|e| e.into_inner());
+        docs.push(json!({
+            "name": name,
+            "width": g.doc.width,
+            "height": g.doc.height,
+            "revision": g.revision,
+            "last_tool": g.last_mcp_tool
+        }));
+    }
+    let main = {
+        let g = reg.main().lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "width": g.doc.width,
+            "height": g.doc.height,
+            "revision": g.revision,
+            "last_tool": g.last_mcp_tool
+        })
+    };
+    let summary = json!({ "documents": docs, "main": main }).to_string();
+    (tool_ok(summary), false)
+}
+
+fn call_close_document(
+    args: &Map<String, Value>,
+    reg: &DocRegistry,
+) -> Result<(ToolCallResult, bool), (i64, String)> {
+    let name = req_str(args, "doc")?;
+    if name == MAIN_DOC {
+        return Ok((tool_err("The main window canvas cannot be closed".to_string()), false));
+    }
+    if reg.close(name) {
+        Ok((tool_ok(json!({ "closed": name }).to_string()), true))
+    } else {
+        Ok((tool_err(format!("Unknown document '{}'", name)), false))
+    }
+}
+
+/// create_canvas with a `doc`: create the named document (or "auto" for a
+/// fresh unique name), or re-create an existing one, and report its name.
+fn call_create_canvas_doc(
+    args: &Map<String, Value>,
+    reg: &DocRegistry,
+    name: &str,
+) -> Result<(ToolCallResult, bool), (i64, String)> {
+    let (doc_name, state, created) = if name == AUTO_DOC {
+        let (n, s) = reg.create_auto();
+        (n, s, true)
+    } else {
+        match reg.get_or_create(name) {
+            Ok((s, created)) => (name.to_string(), s, created),
+            Err(msg) => return Ok((tool_err(msg), false)),
+        }
+    };
+    let out = call_create_canvas(args, &state, Some(&doc_name));
+    let failed = match &out {
+        Ok((res, _)) => res.is_error,
+        Err(_) => true,
+    };
+    if failed && created {
+        reg.close(&doc_name);
+    }
+    out
+}
+
 fn call_create_canvas(
     args: &Map<String, Value>,
     state: &SharedStudioState,
+    doc_name: Option<&str>,
 ) -> Result<(ToolCallResult, bool), (i64, String)> {
     let w = req_non_negative_u32(args, "width")?;
     let h = req_non_negative_u32(args, "height")?;
@@ -659,14 +807,16 @@ fn call_create_canvas(
     match guard.apply_create_canvas(w, h, bg, preserve) {
         Ok(()) => {
             guard.last_mcp_tool = Some("create_canvas".to_string());
-            let summary = json!({
+            let mut summary = json!({
                 "width": w,
                 "height": h,
                 "bg_color": bg.to_hex(),
                 "preserve_existing": preserve
-            })
-            .to_string();
-            Ok((tool_ok(summary), true))
+            });
+            if let Some(name) = doc_name {
+                summary["doc"] = json!(name);
+            }
+            Ok((tool_ok(summary.to_string()), true))
         }
         Err(e) => Ok((tool_err(e), false)),
     }
@@ -1157,8 +1307,8 @@ mod tests {
 
     use super::*;
 
-    fn test_state_and_counter() -> (SharedStudioState, Arc<AtomicUsize>, RepaintCallback) {
-        let state = StudioState::new_shared();
+    fn test_state_and_counter() -> (DocRegistry, Arc<AtomicUsize>, RepaintCallback) {
+        let state = DocRegistry::new(StudioState::new_shared());
         let count = Arc::new(AtomicUsize::new(0));
         let counter_clone = count.clone();
         let cb: RepaintCallback = Arc::new(move || {
@@ -1252,7 +1402,7 @@ mod tests {
             Some(&cb),
         )
         .unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 62);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 65);
     }
 
     #[test]
@@ -1305,7 +1455,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(bad_px["result"]["isError"], true);
-        assert_eq!(state.lock().unwrap().doc.get_pixel(0, 0), Some(RgbaColor::TRANSPARENT));
+        assert_eq!(state.main().lock().unwrap().doc.get_pixel(0, 0), Some(RgbaColor::TRANSPARENT));
 
         // set_pixels clipping + applied count
         let ok_px = handle_jsonrpc_value(
@@ -1386,5 +1536,163 @@ mod tests {
                 .unwrap();
         assert!(no_px_json.get("rows").is_none());
         assert!(no_px_json.get("non_transparent_pixels").is_none());
+    }
+
+    fn call(reg: &DocRegistry, name: &str, args: Value) -> Value {
+        handle_jsonrpc_value(
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}}),
+            reg,
+            None,
+        )
+        .unwrap()
+    }
+
+    fn text_of(resp: &Value) -> String {
+        resp["result"]["content"][0]["text"].as_str().unwrap_or("").to_string()
+    }
+
+    #[test]
+    fn doc_argument_routes_and_main_is_untouched() {
+        let (reg, _, _) = test_state_and_counter();
+        let r = call(&reg, "create_canvas", json!({"width": 4, "height": 4, "doc": "a"}));
+        assert_eq!(r["result"]["isError"], false);
+        assert!(text_of(&r).contains("\"doc\":\"a\""));
+        call(&reg, "create_canvas", json!({"width": 6, "height": 6, "doc": "b"}));
+        call(&reg, "set_pixels", json!({"doc": "a", "pixels": [{"x":1,"y":1,"hex":"#FF0000"}]}));
+
+        let a = reg.get("a").unwrap();
+        assert_eq!(a.lock().unwrap().doc.get_pixel(1, 1), Some(RgbaColor::rgb(255, 0, 0)));
+        let b = reg.get("b").unwrap();
+        assert_eq!(b.lock().unwrap().doc.width, 6);
+        assert_eq!(b.lock().unwrap().doc.get_pixel(1, 1), Some(RgbaColor::TRANSPARENT));
+        assert_eq!(reg.main().lock().unwrap().revision, 0);
+
+        // Reads honour doc too.
+        let st = call(&reg, "get_canvas_state", json!({"doc": "b", "include_pixels": false}));
+        assert!(text_of(&st).contains("\"width\":6"));
+    }
+
+    #[test]
+    fn missing_doc_is_a_clear_tool_error() {
+        let (reg, _, _) = test_state_and_counter();
+        let r = call(&reg, "set_pixels", json!({"doc": "ghost", "pixels": []}));
+        assert_eq!(r["result"]["isError"], true);
+        assert!(text_of(&r).contains("Unknown document 'ghost'"));
+        let r = call(&reg, "set_pixels", json!({"doc": 5, "pixels": []}));
+        assert_eq!(r["error"]["code"], -32602);
+        let r = call(&reg, "create_canvas", json!({"width": 4, "height": 4, "doc": "bad name"}));
+        assert_eq!(r["result"]["isError"], true);
+        let r = call(&reg, "create_canvas", json!({"width": 0, "height": 4, "doc": "x"}));
+        assert!(reg.get("x").is_none() || r["result"]["isError"] == true);
+        assert!(reg.get("x").is_none());
+    }
+
+    #[test]
+    fn no_doc_argument_still_uses_main() {
+        let (reg, _, _) = test_state_and_counter();
+        let r = call(&reg, "create_canvas", json!({"width": 5, "height": 3}));
+        assert!(!text_of(&r).contains("\"doc\""));
+        call(&reg, "set_pixels", json!({"pixels": [{"x":0,"y":0,"hex":"#00FF00"}]}));
+        assert_eq!(reg.main().lock().unwrap().doc.width, 5);
+        assert_eq!(reg.main().lock().unwrap().doc.get_pixel(0, 0), Some(RgbaColor::rgb(0, 255, 0)));
+        assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn auto_list_and_close_documents() {
+        let (reg, _, _) = test_state_and_counter();
+        let r1 = call(&reg, "create_canvas", json!({"width": 4, "height": 4, "doc": "auto"}));
+        let r2 = call(&reg, "create_canvas", json!({"width": 8, "height": 2, "doc": "auto"}));
+        let v1: Value = serde_json::from_str(&text_of(&r1)).unwrap();
+        let v2: Value = serde_json::from_str(&text_of(&r2)).unwrap();
+        assert_eq!(v1["doc"], "doc-1");
+        assert_eq!(v2["doc"], "doc-2");
+
+        let list: Value = serde_json::from_str(&text_of(&call(&reg, "list_documents", json!({})))).unwrap();
+        let docs = list["documents"].as_array().unwrap();
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[1]["name"], "doc-2");
+        assert_eq!(docs[1]["width"], 8);
+        assert_eq!(docs[0]["last_tool"], "create_canvas");
+
+        let c = call(&reg, "close_document", json!({"doc": "doc-1"}));
+        assert_eq!(c["result"]["isError"], false);
+        let again = call(&reg, "close_document", json!({"doc": "doc-1"}));
+        assert_eq!(again["result"]["isError"], true);
+        assert_eq!(reg.len(), 1);
+        let main = call(&reg, "close_document", json!({"doc": "main"}));
+        assert_eq!(main["result"]["isError"], true);
+    }
+
+    #[test]
+    fn every_tool_schema_has_doc() {
+        for tool in tool_definitions().as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            if name == "list_documents" {
+                continue;
+            }
+            assert!(
+                tool["inputSchema"]["properties"]["doc"].is_object(),
+                "tool {} has no doc property",
+                name
+            );
+        }
+    }
+
+    #[test]
+    fn sixteen_threads_draw_on_their_own_docs() {
+        let reg = Arc::new(DocRegistry::new(StudioState::new_shared()));
+        const THREADS: usize = 16;
+        const DRAWS: usize = 200;
+        let handles: Vec<_> = (0..THREADS)
+            .map(|t| {
+                let reg = reg.clone();
+                std::thread::spawn(move || {
+                    let name = format!("agent-{}", t);
+                    let r = call(&reg, "create_canvas", json!({"width": 64, "height": 64, "doc": name}));
+                    assert_eq!(r["result"]["isError"], false);
+                    let hex = format!("#{:02X}{:02X}00", 10 + t, 200 - t);
+                    for i in 0..DRAWS {
+                        let x = (i % 64) as i64;
+                        let y = (i / 64) as i64 + (t as i64 % 8) * 4;
+                        let r = call(&reg, "set_pixels", json!({"doc": name, "pixels": [{"x": x, "y": y, "hex": hex}]}));
+                        assert_eq!(r["result"]["isError"], false);
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert_eq!(reg.len(), THREADS);
+        assert_eq!(reg.main().lock().unwrap().revision, 0);
+        for t in 0..THREADS {
+            let state = reg.get(&format!("agent-{}", t)).unwrap();
+            let g = state.lock().unwrap();
+            let want = RgbaColor::rgb((10 + t) as u8, (200 - t) as u8, 0);
+            let mut expected = std::collections::HashSet::new();
+            for i in 0..DRAWS {
+                expected.insert(((i % 64) as i32, (i / 64) as i32 + (t as i32 % 8) * 4));
+            }
+            let mut painted = 0;
+            for y in 0..64 {
+                for x in 0..64 {
+                    let px = g.doc.get_pixel(x, y).unwrap();
+                    if expected.contains(&(x, y)) {
+                        assert_eq!(px, want, "agent-{} missing pixel at {},{}", t, x, y);
+                        painted += 1;
+                    } else {
+                        assert_eq!(px, RgbaColor::TRANSPARENT, "agent-{} has stray pixel at {},{}", t, x, y);
+                    }
+                }
+            }
+            assert_eq!(painted, expected.len());
+        }
+        let m = reg.main().lock().unwrap();
+        for y in 0..m.doc.height as i32 {
+            for x in 0..m.doc.width as i32 {
+                assert_ne!(m.doc.get_pixel(x, y), Some(RgbaColor::rgb(10, 200, 0)));
+            }
+        }
     }
 }
