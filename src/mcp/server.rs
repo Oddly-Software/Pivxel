@@ -26,6 +26,8 @@ use tokio_stream::Stream;
 
 use crate::canvas::{RepaintCallback, SharedStudioState};
 
+use super::registry::DocRegistry;
+
 use super::handlers::{handle_jsonrpc_value, handle_raw_json};
 use super::protocol::{JsonRpcResponse, PARSE_ERROR};
 
@@ -155,7 +157,7 @@ type SseSessions = Arc<Mutex<HashMap<String, SseSender>>>;
 pub fn run_stdio_loop<R: BufRead, W: Write>(
     mut reader: R,
     mut writer: W,
-    state: SharedStudioState,
+    state: Arc<DocRegistry>,
     repaint: Option<RepaintCallback>,
 ) -> Result<(), String> {
     let mut line = String::new();
@@ -171,7 +173,7 @@ pub fn run_stdio_loop<R: BufRead, W: Write>(
         if trimmed.is_empty() {
             continue;
         }
-        if let Some(resp) = handle_raw_json(trimmed, &state, repaint.as_ref()) {
+        if let Some(resp) = handle_raw_json(trimmed, &*state, repaint.as_ref()) {
             let serialized = serde_json::to_string(&resp)
                 .map_err(|e| format!("Failed serializing JSON-RPC response: {}", e))?;
             writer
@@ -193,7 +195,7 @@ pub fn run_stdio_server(state: SharedStudioState) -> Result<(), String> {
     let stdout = std::io::stdout();
     let reader = stdin.lock();
     let writer = stdout.lock();
-    run_stdio_loop(reader, writer, state, None)
+    run_stdio_loop(reader, writer, DocRegistry::new_shared(state), None)
 }
 
 pub struct McpHttpServerHandle {
@@ -223,7 +225,7 @@ impl Drop for McpHttpServerHandle {
 
 #[derive(Clone)]
 struct HttpServerState {
-    studio: SharedStudioState,
+    studio: Arc<DocRegistry>,
     repaint: RepaintCallback,
     port: u16,
     auth_token: Arc<String>,
@@ -265,7 +267,7 @@ impl Drop for SseSessionStream {
 
 pub fn start_http_server(
     bind_addr: SocketAddr,
-    state: SharedStudioState,
+    state: Arc<DocRegistry>,
     repaint: RepaintCallback,
 ) -> Result<McpHttpServerHandle, String> {
     let std_listener = std::net::TcpListener::bind(bind_addr)
@@ -390,7 +392,7 @@ async fn post_mcp_handler(
         }
     };
 
-    match handle_jsonrpc_value(parsed, &app.studio, Some(&app.repaint)) {
+    match handle_jsonrpc_value(parsed, &*app.studio, Some(&app.repaint)) {
         Some(resp_val) => with_session_header(
             (StatusCode::OK, Json(resp_val)).into_response(),
             &session_id,
@@ -512,7 +514,7 @@ async fn post_message_handler(
         };
 
         let response_opt = match parsed_or_err {
-            Ok(val) => handle_jsonrpc_value(val, &app.studio, Some(&app.repaint)),
+            Ok(val) => handle_jsonrpc_value(val, &*app.studio, Some(&app.repaint)),
             Err(err_val) => Some(err_val),
         };
 
@@ -536,7 +538,7 @@ async fn post_message_handler(
     }
 
     match parsed_or_err {
-        Ok(val) => match handle_jsonrpc_value(val, &app.studio, Some(&app.repaint)) {
+        Ok(val) => match handle_jsonrpc_value(val, &*app.studio, Some(&app.repaint)) {
             Some(resp_val) => (StatusCode::OK, Json(resp_val)).into_response(),
             None => StatusCode::ACCEPTED.into_response(),
         },
@@ -555,7 +557,7 @@ mod tests {
 
     #[test]
     fn stdio_loop_handles_requests_and_skips_notifications() {
-        let state = StudioState::new_shared();
+        let state = DocRegistry::new_shared(StudioState::new_shared());
         let input = concat!(
             "\n",
             "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
@@ -576,12 +578,12 @@ mod tests {
         let r2: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(r2["id"], Value::Null);
         assert_eq!(r2["result"]["isError"], false);
-        assert_eq!(state.lock().unwrap().doc.width, 4);
+        assert_eq!(state.main().lock().unwrap().doc.width, 4);
     }
 
     #[test]
     fn http_and_legacy_sse_endpoints_work() {
-        let state = StudioState::new_shared();
+        let state = DocRegistry::new_shared(StudioState::new_shared());
         let repaint: RepaintCallback = Arc::new(|| {});
         let mut handle = start_http_server(
             "127.0.0.1:0".parse().unwrap(),

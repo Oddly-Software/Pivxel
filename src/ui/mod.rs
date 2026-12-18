@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod canvas_view;
 pub mod color_wheel;
 pub mod cursors;
