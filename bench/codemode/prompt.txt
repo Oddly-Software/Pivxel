@@ -1,0 +1,7 @@
+Draw the Claude sparkle logo in Pivxel: a starburst of 8 to 12 tapered rays radiating from the center, in terracotta #D97757 with a darker shade #B85C3E and a highlight #E8957A, on a transparent background.
+
+A 32x32 transparent canvas already exists and is selected; do not create a new canvas or pick a document name. Center the logo on the canvas and make the rays reach close to the edges.
+
+When the drawing is done, save the project to {out_dir}/art.pivxel (save_project) and export a PNG to {out_dir}/art.png (export_png). Only paths inside {out_dir} are accepted.
+
+{hint}
